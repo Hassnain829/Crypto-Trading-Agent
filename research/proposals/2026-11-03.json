@@ -1,0 +1,4 @@
+{
+  "summary": "One new baseline trade since the 11-02 pack: #21668 SOL 15m long 11-02 01:20, -1.07R (stop). Baseline now 11 forward trades, +0.525R, PF 2.36, max DD 1.1R. All 4 stops are SOL (SOL 6 trades, -0.229R; ETH and XRP 5 trades, all targets). min_stop_pct skipped 37 at -0.584R and btc_against 3 at -0.660R, both still right. No proposal: per-coin rules are not in the allowed list, the 00-04 UTC bucket (3 trades, -0.138R) is too small and session filters were already shown to be regime-dependent (session_04_20, session_08_24), and every other allowed rule with a number behind it is settled by earlier lessons.",
+  "proposals": []
+}

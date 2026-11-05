@@ -1,0 +1,16 @@
+{
+  "summary": "Three new closed baseline trades since the 11-04 run: #21706 SOL 15m short 11-04 00:40 -1.04R (stop), #21711 XRP 15m short 11-04 00:50 -1.04R (stop) and #21721 XRP 15m long 11-04 05:55 +1.18R (target). Baseline now 14 forward trades, 57% won, +0.348R a trade, +4.9R, PF 1.77, max DD 3.2R (was 11 trades, +0.525R). The 00-04 UTC bucket grew from 3 trades at -0.138R to 5 trades at -0.500R (win 20%), and 4 of the 6 stops opened in it (10-29 01:55, 11-02 01:20, 11-04 00:40, 11-04 00:50); every other hour bucket is positive. One proposal: skip entries in 00-04 UTC. Session filters failed before on older baselines (session_04_20, session_08_24) as regime-dependent, but never on the v4 baseline, and the long 3-year screen now guards against a regime effect. Skip rules still right: min_stop_pct 40 at -0.556R each, btc_against 3 at -0.660R. No experiment decided since the last run; none broken.",
+  "proposals": [
+    {
+      "name": "session_04_24_v4",
+      "change": {
+        "path": "filters.session_utc",
+        "value": [4, 24]
+      },
+      "hypothesis": "Pack by-hour breakdown: 00-04 UTC has 5 trades, win 20%, -0.500R a trade, -2.5R total, PF 0.40, and holds the whole baseline max DD of 3.2R; 4 of the 6 stopped trades opened there, while 04-08, 12-16 and 16-20 UTC are all positive (+1.179R, +0.608R, +0.939R). The Asian night opens with thin books after the US close, so 15m Q-Trend flips there are more often noise. Skipping only these 4 hours keeps about 5/6 of the day, so the trade count stays above 2 a day across the coins.",
+      "expected": "Expectancy at least +0.05R higher than the baseline on history and the long 3-year history, not worse in either half. Likely failure: like session_08_24 and session_04_20, the night hours are weak only in one half (regime effect); if so, record it and do not propose hour filters again on v4.",
+      "confidence": 0.2
+    }
+  ],
+  "lessons": []
+}

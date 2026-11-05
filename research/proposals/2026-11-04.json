@@ -1,0 +1,4 @@
+{
+  "summary": "No new baseline trade since the 11-03 pack: still 11 forward trades, +0.525R, PF 2.36, max DD 1.1R, and all 4 stops are SOL (SOL 6 trades, -0.229R). min_stop_pct now 40 skipped at -0.556R each (37 at -0.584R yesterday) and btc_against 3 at -0.660R: both still right. No experiment decided, none broken. No proposal: the numbers have not moved, per-coin rules are not allowed, the 00-04 UTC bucket (3 trades, -0.138R) is too small and session filters are regime-dependent, and the other allowed rules are settled by earlier lessons.",
+  "proposals": []
+}
