@@ -135,3 +135,71 @@ def test_no_restart_when_light_too_close_to_a_read_or_switched_off(settings, mon
     settings.tradingview.restart_above_mb = None
     assert asyncio.run(dog.restart_if_heavy(seconds_left=240)) is None
     assert calls == []
+
+
+# ---- restart when the port answers but no chart is ready (2026-11-02, 11-21) ------------------
+
+def _stuck(settings, monkeypatch):
+    """A watchdog whose debug port answers while TradingView shows no chart tab and no page is ready."""
+    cdp = FakeCDP([[]])
+    dog = Watchdog(settings, cdp)
+    calls = []
+
+    async def no_ready_page(timeout_s: float = 60):
+        return None
+    dog._ready_page = no_ready_page
+    monkeypatch.setattr(watchdog_module, "close_tradingview", lambda force=False: calls.append("kill" if force else "close"))
+
+    async def port_closed(_timeout):
+        calls.append("port closed")
+        return True
+    dog._port_closed = port_closed
+    dog._launch = lambda: calls.append("launch") or "started"
+
+    async def restored(_timeout):
+        calls.append("tabs")
+    dog._wait_for_restored_tabs = restored
+    return dog, cdp, calls
+
+
+def test_a_tradingview_without_charts_is_ended_and_started_again_after_two_cycles(settings, monkeypatch):
+    layouts = list(settings.tradingview.layouts.values())
+    dog, cdp, calls = _stuck(settings, monkeypatch)
+    assert asyncio.run(dog.ensure()) == ["could not open the missing AGENT layouts: TradingView is not ready"]
+    assert asyncio.run(dog.restart_if_stuck(seconds_left=240)) is None  # one cycle may be a slow start
+    asyncio.run(dog.ensure())
+    cdp.lists = [[_page(i, layout_id) for i, layout_id in enumerate(layouts)]]  # the restart brings the tabs back
+    result = asyncio.run(dog.restart_if_stuck(seconds_left=240))
+    assert result == (f"TradingView had no chart ready for 2 cycles; ended it and started it again (started); "
+                      f"{len(layouts)}/{len(layouts)} AGENT tabs back")
+    assert calls == ["kill", "port closed", "launch", "tabs"]  # forced: the stuck app has no window to close
+    assert asyncio.run(dog.ensure()) == []  # all tabs there again: the count starts over
+
+
+def test_a_ready_cycle_starts_the_count_over(settings, monkeypatch):
+    layouts = list(settings.tradingview.layouts.values())
+    dog, cdp, calls = _stuck(settings, monkeypatch)
+    asyncio.run(dog.ensure())
+    cdp.lists = [[_page(i, layout_id) for i, layout_id in enumerate(layouts)]]
+    asyncio.run(dog.ensure())
+    cdp.lists = [[]]
+    asyncio.run(dog.ensure())
+    assert asyncio.run(dog.restart_if_stuck(seconds_left=240)) is None  # not two cycles in a row
+    assert calls == []
+
+
+def test_no_stuck_restart_too_close_to_a_read_too_often_or_switched_off(settings, monkeypatch):
+    dog, cdp, calls = _stuck(settings, monkeypatch)
+    asyncio.run(dog.ensure())
+    asyncio.run(dog.ensure())
+    assert asyncio.run(dog.restart_if_stuck(seconds_left=60)) is None  # the next read is too close
+    assert asyncio.run(dog.restart_if_stuck(seconds_left=240)) is not None
+    asyncio.run(dog.ensure())
+    assert asyncio.run(dog.restart_if_stuck(seconds_left=240)) is None  # at most once per stuck_restart_gap_min
+    assert calls.count("launch") == 1
+    dog, cdp, calls = _stuck(settings, monkeypatch)
+    settings.tradingview.stuck_restart_cycles = 0
+    for _ in range(3):
+        asyncio.run(dog.ensure())
+    assert asyncio.run(dog.restart_if_stuck(seconds_left=240)) is None
+    assert calls == []

@@ -140,6 +140,8 @@ FIELDS: tuple[EditableField, ...] = (
                   "Problems (failing reads, the clock, a stopped agent) and notices go to the ntfy app on your phone. "
                   "Needs NTFY_TOPIC in .env."),
     EditableField("alerts.trades", "Demo trade messages", "bool", "A message for every demo trade opened, skipped and closed."),
+    EditableField("alerts.signal_card", "Signal card in trade messages", "bool",
+                  "Opened and skipped demo trades carry how often similar signals won (4 years and since 1 Aug)."),
     EditableField("alerts.status_hours", "Status every (hours)", "optint",
                   "The open positions (entry, SL, TP, price, profit or loss) every N hours, at 00:00 UTC and its multiples, "
                   "when there are any. Write 'status' in the ntfy app for it at any time. Empty = off."),

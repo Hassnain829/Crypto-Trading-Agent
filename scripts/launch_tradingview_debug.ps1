@@ -13,7 +13,9 @@
 #>
 param(
     [int]$Port = 9222,
-    [string]$AppId = 'TradingView.Desktop_n534cwy3pjxzj!TradingView.Desktop'
+    [string]$AppId = 'TradingView.Desktop_n534cwy3pjxzj!TradingView.Desktop',
+    # 45 s was too short twice: after the memory restarts of 2026-11-02 and 11-21 the port opened only after 45-60 s
+    [int]$WaitSeconds = 90
 )
 
 function Get-CdpVersion {
@@ -71,7 +73,7 @@ $tvPid = [TvLauncher]::Launch($AppId, "--remote-debugging-port=$Port")
 Write-Output "Started TradingView (pid $tvPid), waiting for the debug port..."
 
 # 3) Wait for the DevTools endpoint
-$deadline = (Get-Date).AddSeconds(45)
+$deadline = (Get-Date).AddSeconds($WaitSeconds)
 while ((Get-Date) -lt $deadline) {
     $version = Get-CdpVersion
     if ($version) {
@@ -80,5 +82,5 @@ while ((Get-Date) -lt $deadline) {
     }
     Start-Sleep -Seconds 1
 }
-Write-Output "TradingView started but the debug port did not answer within 45 seconds."
+Write-Output "TradingView started but the debug port did not answer within $WaitSeconds seconds."
 exit 3

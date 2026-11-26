@@ -52,6 +52,8 @@ class Agent:
         self._rules_problem: str | None = None
         self._screen: Any = None  # the background history screen, while it runs
         self._research: Any = None  # the daily Claude research run, while it runs
+        self._brain: Any = None  # the pattern brain's step, while it runs
+        self._flow: Any = None  # the market-flow recorder (a long-running process)
         self.tracker = Tracker(settings, conn)
         self.account = AccountEngine(settings, conn)
         self.drawer = TradeDrawer(settings, conn, self.reader.cdp, self.reader.watchdog.pages)
@@ -169,19 +171,52 @@ class Agent:
         alerts.ping_healthcheck(self.settings)
         self._tell_trades()
         self._tell_status(boundary_s)
+        self._brain_step()
+        self._flow_recorder()
         try:  # after the heartbeat: a restart takes about two minutes and must not delay this cycle's records
             seconds_left = boundary_s + 300 - self.reader.clock.now_s()  # the next read is at the next 5-minute close
-            restarted = await self.reader.watchdog.restart_if_heavy(seconds_left)
+            watchdog = self.reader.watchdog
+            restarted = await watchdog.restart_if_heavy(seconds_left) or await watchdog.restart_if_stuck(seconds_left)
             if restarted:
                 log_event(self.conn, "WARNING", "watchdog", restarted)
                 self.alerter.notice(restarted)
         except Exception as exc:
-            log.warning("TradingView memory restart failed: %s", exc)
+            log.warning("TradingView restart failed: %s", exc)
+
+    def _brain_step(self) -> None:
+        """Start the pattern brain's step (its own process, idle priority) unless the last one still runs. It only reads
+        the journal and never trades; a failure must not touch the cycle."""
+        if not self.settings.brain.enabled:
+            return
+        try:
+            if self._brain is None or self._brain.poll() is not None:
+                self._brain = runner.spawn_brain(self.settings)
+        except Exception as exc:
+            log.warning("pattern brain step not started: %s", exc)
+
+    def _flow_recorder(self) -> None:
+        """Keep the market-flow recorder running (flow/recorder.py, its own process and database): liquidations, large
+        trades and the order book for a forward check. It never trades and stops by itself when this agent stops; a
+        failure must not touch the cycle."""
+        if not self.settings.flow.enabled:
+            return
+        try:
+            from tradeagent.flow.store import recorder_alive
+
+            if self._flow is not None and self._flow.poll() is None:
+                return
+            if recorder_alive(self.settings.resolve(self.settings.flow.db)):
+                return  # one started by an earlier agent still writes
+            self._flow = runner.spawn_flow(self.settings)
+            log.info("market-flow recorder started (data/logs/flow.log)")
+        except Exception as exc:
+            log.warning("market-flow recorder not started: %s", exc)
 
     def _tell_trades(self) -> None:
         """A phone message for every demo position opened, skipped or closed since the last cycle."""
         try:
-            messages, self._trades_told = alerts.trade_messages(self.conn, self._trades_told)
+            messages, self._trades_told = alerts.trade_messages(self.conn, self._trades_told,
+                                                                self.settings.alerts.signal_card)
         except Exception as exc:  # messages are a convenience: never break the cycle
             log.warning("trade messages failed: %s", exc)
             return

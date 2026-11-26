@@ -33,14 +33,15 @@ def _log(settings: Settings, name: str) -> Path:
     return path
 
 
-def spawn(settings: Settings, cmd: list[str], log_name: str) -> subprocess.Popen:
-    """Run a command in the background at low priority, without a window, appending its output to a log."""
+def spawn(settings: Settings, cmd: list[str], log_name: str, idle: bool = False) -> subprocess.Popen:
+    """Run a command in the background at low priority (below normal, or idle), without a window, appending its output
+    to a log."""
     out = open(_log(settings, log_name), "ab")
     out.write(f"\n--- {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {' '.join(cmd[:4])} ---\n".encode())
     out.flush()
     flags = 0
     if os.name == "nt":
-        flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
+        flags = subprocess.CREATE_NO_WINDOW | (subprocess.IDLE_PRIORITY_CLASS if idle else subprocess.BELOW_NORMAL_PRIORITY_CLASS)
     try:
         return subprocess.Popen(cmd, cwd=settings.root, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                 creationflags=flags, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
@@ -54,6 +55,17 @@ def spawn_screen(settings: Settings) -> subprocess.Popen:
 
 def spawn_long_backtest(settings: Settings) -> subprocess.Popen:
     return spawn(settings, [sys.executable, "-m", "tradeagent", "experiment", "long-backtest"], "learning.log")
+
+
+def spawn_brain(settings: Settings) -> subprocess.Popen:
+    """The pattern brain's step (brain/runner.py): chart notes, fired setups, paper trades. Idle priority."""
+    return spawn(settings, [sys.executable, "-m", "tradeagent", "brain", "step"], "brain.log", idle=True)
+
+
+def spawn_flow(settings: Settings) -> subprocess.Popen:
+    """The market-flow recorder (flow/recorder.py): one long-running process. Below-normal priority, not idle, so the
+    WebSocket keeps up beside TradingView; it is light (it parses a few hundred messages a second at most)."""
+    return spawn(settings, [sys.executable, "-m", "tradeagent", "flow", "run"], "flow.log")
 
 
 def claude_command() -> str | None:

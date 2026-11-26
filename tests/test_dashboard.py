@@ -290,3 +290,32 @@ def test_slow_reports_are_built_off_the_event_loop_and_never_make_a_page_wait(wo
     assert store.cached_slow("report", 60, slow) == 2
     store.invalidate()  # a settings change: kept on show, marked old
     assert store._cache["report"] == (0.0, 2)
+
+
+def test_the_brain_page_reads_the_brain_database(world, tmp_path):
+    from tradeagent.brain import scores as brain_scores
+    from tradeagent.brain import store as brain_store
+    from tradeagent.dashboard.data import Store
+
+    conn, settings = world
+    settings.brain.db = str(tmp_path / "brain.db")
+    store = Store(settings)
+    assert store.brain_overview() is None and store.brain_notes() == {} and store.brain_events() == []
+    bconn = brain_store.connect(tmp_path / "brain.db")
+    t = now_ms() - 3 * H
+    with bconn:
+        brain_store.insert_events(bconn, [
+            {"symbol": "XRP", "tf": "15m", "trigger": "K1 engulfing", "side": 1, "candle": t, "places": 1 | (1 << 8) | (1 << 4),
+             "kind": "m", "order_time": t + 15 * M1, "stop": 1.9, "status": "closed", "entry_time": t + 15 * M1,
+             "risk_pct": 2.0, "exit_time": t + H, "exit_reason": "target", "r": 1.45, "source": "forward"}])
+        bconn.execute("INSERT INTO notes VALUES ('XRP', '4h', ?, '{}', ?)", (t, json.dumps(["Structure: swing trend up."])))
+        brain_store.set_state(bconn, "step_at", now_ms())
+    brain_scores.compute(bconn)
+    bconn.close()
+    store._cache.clear()
+    info = store.brain_overview()
+    assert info["setups"] == 6 and info["counts"][("forward", "closed")] == 1  # L0 on both pairs, Z4 on 4h; rules a/b
+    assert store.brain_notes()["XRP"]["4h"]["lines"] == ["Structure: swing trend up."]
+    assert store.brain_events(24)[0]["trigger"] == "K1 engulfing"
+    rows = store.brain_scores("4h>15m", None, 1, 0, "engulf", "forward")
+    assert {r["setup"] for r in rows} == {f"4h>15m|K1 engulfing|{p}|{r}|long" for p in ("L0", "Z4") for r in "ab"}

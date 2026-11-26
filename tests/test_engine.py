@@ -440,6 +440,150 @@ def test_open_interest_is_synced_in_15m_snapshots(world):
     assert sync_open_interest(conn, venue, "XRP", "XRP/USDT:USDT", now + OI_STEP_MS) == 0  # venue without OI history
 
 
+def test_market_flow_is_synced_in_5m_steps(world):
+    from tradeagent.market.candles import FLOW_KINDS, FLOW_STEP_MS, sync_market_flow
+
+    conn, _variants, _settings = world
+    now = 1_791_000_000_000 - 1_791_000_000_000 % FLOW_STEP_MS
+
+    class Venue:
+        calls: list[tuple] = []
+
+        def fetch_market_flow(self, ref, kind, since, until, limit=500):
+            self.calls.append((kind, since, until))
+            times = range(since - since % FLOW_STEP_MS, until + 2 * FLOW_STEP_MS, FLOW_STEP_MS)  # one beyond: dropped
+            return [(t, 1.0 + i / 1000) for i, t in enumerate(times) if t >= since][:limit + 1]
+
+    venue = Venue()
+    added = sync_market_flow(conn, venue, "XRP", "XRP/USDT:USDT", now)
+    assert added == len(FLOW_KINDS) * (2 * 288 + 1)  # two days of 5m values for each kind, up to now
+    assert all(until - since <= 499 * FLOW_STEP_MS for _kind, since, until in venue.calls)  # pages of 500
+    assert sync_market_flow(conn, venue, "XRP", "XRP/USDT:USDT", now) == 0  # nothing new
+    assert conn.execute("SELECT max(time) FROM market_flow WHERE kind = 'taker'").fetchone()[0] == now
+
+    class OtherVenue:
+        pass
+
+    assert sync_market_flow(conn, OtherVenue(), "XRP", "XRP/USDT:USDT", now + FLOW_STEP_MS) == 0  # no such statistics
+
+
+def test_market_flow_is_recorded_on_the_trade_from_data_known_then(world):
+    import math
+
+    conn, variants, settings = world
+    at = T0 + 3 * M5  # the trade's order time (confirmed on the candle at i = 2)
+    m15 = 900_000
+    base = at - at % m15
+    closes = [100.0]
+    for k in range(96):  # +2, -1, +2, -1 ...: net 48 over a path of 144, an efficiency ratio of 1/3
+        closes.append(closes[-1] + (2.0 if k % 2 == 0 else -1.0))
+    rows15 = [("XRP", "15m", base - (97 - j) * m15, c, c, c, c, 1.0) for j, c in enumerate(closes)]
+    rows15.append(("XRP", "15m", base, 500.0, 500.0, 500.0, 500.0, 1.0))  # still open at the decision: not used
+    conn.executemany("INSERT INTO candles VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows15)
+    flow = [("XRP", "taker", at - M5 - k * M5, 2.0 if k < 12 else 0.5) for k in range(48)]  # complete periods
+    flow.append(("XRP", "taker", at, 100.0))  # the period starting at the decision has not finished: not used
+    flow += [("XRP", "top_account", at - M5, 1.5), ("XRP", "top_account", at - 4 * H - M5, 1.2),
+             ("XRP", "top_account", at + M5, 9.9),  # a later snapshot: not used
+             ("XRP", "top_position", at - 2 * M5, 0.9)]
+    conn.executemany("INSERT INTO market_flow (symbol, kind, time, value) VALUES (?, ?, ?, ?)", flow)
+    conn.executemany("INSERT INTO funding (symbol, funding_time, rate) VALUES ('XRP', ?, ?)",
+                     [(at - 2 * H, 0.0001), (at - 20 * H, 0.0009), (at + H, 0.0005)])
+    conn.commit()
+    _snap(conn, 0, _values(buy=1, hist=-5.0))
+    _snap(conn, 1, _values(hist=-1.0))
+    _snap(conn, 2, _values(hist=2.0), close=100.4)
+    SetupEngine(settings, variants, conn).process()
+    ctx = json.loads(conn.execute("SELECT context_json FROM trades WHERE variant_id LIKE 'v0-%'").fetchone()[0])
+    flow_ctx = ctx["market_flow"]
+    assert flow_ctx["er_24h"] == pytest.approx(1 / 3)
+    assert flow_ctx["taker_1h"] == pytest.approx(2.0)
+    assert flow_ctx["taker_4h"] == pytest.approx(math.sqrt(0.5))  # 12 x 2.0 and 36 x 0.5, geometric mean
+    assert flow_ctx["top_account"] == 1.5 and flow_ctx["top_account_4h"] == 1.2
+    assert flow_ctx["top_position"] == 0.9 and flow_ctx["top_position_4h"] is None
+    assert flow_ctx["global_account"] is None and flow_ctx["global_account_4h"] is None
+    assert flow_ctx["funding"] == 0.0001
+
+
+def test_crt_of_the_closed_4h_and_1h_candles_is_recorded_on_the_trade(world):
+    conn, variants, settings = world
+    at = T0 + 3 * M5  # the trade's order time (confirmed on the candle at i = 2)
+    m15, h4 = 900_000, 4 * H
+    end4 = at // h4 * h4  # the newest closed 4h candle ends here; the 1h candles after it belong to the open 4h one
+    rows = []
+
+    def candles(start, n, high, low, close, first_high=None, first_low=None):
+        for k in range(n):
+            rows.append(("XRP", "15m", start + k * m15, close, first_high if k == 0 and first_high else high,
+                         first_low if k == 0 and first_low else low, close, 1.0))
+
+    candles(end4 - 3 * h4, 16, 120.0, 80.0, 100.0)
+    candles(end4 - 2 * h4, 16, 110.0, 90.0, 100.0)  # c1, range 110 / 90; inside the candle before it: no CRT then
+    candles(end4 - h4, 16, 105.0, 95.0, 100.0, first_high=112.0)  # c2: above 110, closed back inside: bearish
+    candles(end4, 4, 104.0, 98.0, 100.0)  # 1h c1, range 104 / 98
+    candles(end4 + H, 4, 103.0, 99.0, 101.0, first_low=97.0)  # 1h c2: below 98, closed back inside: bullish
+    candles(end4 + 2 * H, (at - end4 - 2 * H) // m15, 100.0, 100.0, 100.0)
+    conn.executemany("INSERT INTO candles VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    conn.commit()
+    _snap(conn, 0, _values(buy=1, hist=-5.0))
+    _snap(conn, 1, _values(hist=-1.0))
+    _snap(conn, 2, _values(hist=2.0), close=100.4)
+    SetupEngine(settings, variants, conn).process()
+    ctx = json.loads(conn.execute("SELECT context_json FROM trades WHERE variant_id LIKE 'v0-%'").fetchone()[0])
+    assert ctx["crt"] == {"4h": -1, "4h_range": [110.0, 90.0], "4h_prev": 0, "1h": 1, "1h_range": [104.0, 98.0]}
+    assert ctx["quality"] == "B"  # recorded only: no effect on the size tier
+
+
+def test_crt_is_none_without_all_the_candles(world):
+    conn, variants, settings = world
+    _snap(conn, 0, _values(buy=1, hist=-5.0))
+    _snap(conn, 1, _values(hist=-1.0))
+    _snap(conn, 2, _values(hist=2.0), close=100.4)
+    SetupEngine(settings, variants, conn).process()
+    ctx = json.loads(conn.execute("SELECT context_json FROM trades WHERE variant_id LIKE 'v0-%'").fetchone()[0])
+    assert ctx["crt"] == {"4h": None, "4h_prev": None, "1h": None}
+
+
+def test_the_15m_rsi_divergence_is_recorded_on_the_trade(world):
+    import numpy as np
+
+    from tradeagent.brain import methods
+
+    conn, variants, settings = world
+    at = T0 + 3 * M5  # the trade's order time (a long, confirmed on the candle at i = 2)
+    m15 = 900_000
+    last_open = (at - m15) // m15 * m15  # the newest 15m candle closed by `at`
+    rng = np.random.default_rng(15)  # a random walk with a bullish regular divergence confirmed 5 candles before `at`
+    c = 100 * np.exp(np.cumsum(rng.normal(0, 0.004, 600)))
+    o = np.r_[c[0], c[:-1]]
+    h = np.maximum(o, c) * (1 + np.abs(rng.normal(0, 0.002, 600)))
+    l = np.minimum(o, c) * (1 - np.abs(rng.normal(0, 0.002, 600)))
+    t = last_open - 599 * m15 + np.arange(600) * m15
+    rows = [("XRP", "15m", int(a), *map(float, x), 1.0) for a, *x in zip(t, o, h, l, c)]
+    rows.append(("XRP", "15m", last_open + m15, 60.0, 61.0, 10.0, 11.0, 1.0))  # after `at`: never used
+    conn.executemany("INSERT INTO candles VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    conn.commit()
+    _snap(conn, 0, _values(buy=1, hist=-5.0))
+    _snap(conn, 1, _values(hist=-1.0))
+    _snap(conn, 2, _values(hist=2.0), close=100.4)
+    SetupEngine(settings, variants, conn).process()
+    ctx = json.loads(conn.execute("SELECT context_json FROM trades WHERE variant_id LIKE 'v0-%'").fetchone()[0])
+    rd = ctx["rsi_div"]
+    assert rd["regular_with"] and rd["regular_with_ago"] == 5 and not rd["regular_against"]
+    assert rd["rsi"] == pytest.approx(round(float(methods.rsi(c)[-1]), 2))
+    assert set(rd) == {"rsi", *(f"{k}_{n}{x}" for k in ("regular", "hidden") for n in ("with", "against") for x in ("", "_ago"))}
+    assert ctx["quality"] == "B"  # recorded only: no effect on the size tier
+
+
+def test_the_rsi_divergence_record_is_empty_without_enough_candles(world):
+    conn, variants, settings = world
+    _snap(conn, 0, _values(buy=1, hist=-5.0))
+    _snap(conn, 1, _values(hist=-1.0))
+    _snap(conn, 2, _values(hist=2.0), close=100.4)
+    SetupEngine(settings, variants, conn).process()
+    ctx = json.loads(conn.execute("SELECT context_json FROM trades WHERE variant_id LIKE 'v0-%'").fetchone()[0])
+    assert ctx["rsi_div"] == {"rsi": None}
+
+
 def _squeeze_snaps(conn, states, momentum):
     """15m-free squeeze history on the trade's 5m chart: `states` for the candles up to the confirming one (i = 2)."""
     confirm = T0 + 2 * M5

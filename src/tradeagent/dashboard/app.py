@@ -1,4 +1,4 @@
-"""The dashboard web app (NiceGUI): header, navigation and the six pages.
+"""The dashboard web app (NiceGUI): header, navigation and the seven pages.
 
 Run it with `python -m tradeagent dashboard`. It starts the agent (which opens TradingView in debug mode) and
 starts it again after a crash; the agent is its own process, so if the dashboard stops, trading does not.
@@ -12,7 +12,7 @@ from nicegui import app, ui
 from tradeagent import __version__
 from tradeagent.config import load_settings
 from tradeagent.dashboard.data import Store
-from tradeagent.dashboard.pages import learning, overview, performance, settings_page, system, trades
+from tradeagent.dashboard.pages import brain, learning, overview, performance, settings_page, system, trades
 from tradeagent.dashboard.theme import PALETTES, STATUS, css
 from tradeagent.dashboard.widgets import ago, mode, use_timezone
 from tradeagent.supervisor import Supervisor
@@ -22,6 +22,7 @@ NAV = [
     ("/trades", "Trades", "receipt_long", trades.build),
     ("/performance", "Performance", "insights", performance.build),
     ("/learning", "Learning", "psychology", learning.build),
+    ("/brain", "Brain", "visibility", brain.build),
     ("/settings", "Settings", "tune", settings_page.build),
     ("/system", "System", "monitor_heart", system.build),
 ]

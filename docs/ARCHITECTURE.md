@@ -35,14 +35,17 @@ Research pack ──► Claude Code (Pro) ──► proposals
 | TradingView Desktop | Shows the charts and the 5 indicators; the source of all signals | 0 |
 | CDP client (`tv/cdp.py`) | Lets Python read and control TradingView Desktop directly | 0 (minimal), 1 (full) |
 | Signal Reader (`tv/reader.py`) | Reads every closed candle on schedule, validates it, stores snapshots; switches a changed AGENT symbol back and re-reads missed candles of the last 12 bars from the chart's history | 1 ✓ |
-| Watchdog (`tv/watchdog.py`) | Restarts TradingView in debug mode, opens missing AGENT tabs, reloads stuck tabs | 1 ✓ |
+| Watchdog (`tv/watchdog.py`) | Restarts TradingView in debug mode, opens missing AGENT tabs, reloads stuck tabs. Right after a cycle it restarts TradingView above 4,000 MB, and ends and restarts one whose port answers while the AGENT tabs are missing and no chart is ready for 2 cycles in a row (at most every 30 min; 2026-11-21) | 1 ✓ |
 | Market Data (`market/`) | The trading venue's candles, contract sizes and funding rates (no API key needed) | 2 ✓ |
 | Venues (`venues.py`) | Registry of exchanges (Binance, Coinbase US, Kraken Futures, Coinbase International, Bitget, MEXC): ccxt class, who may use it, fees, quiet minutes, server time; `venue-replay` compares the strategy on another venue | 4.5 ✓ |
 | Setup Engine (`setups/engine.py`) | Applies the setup rules (`config/setups.yaml`) to snapshots for every variant | 2 ✓ |
 | Shadow Simulator + Tracker (`sim/`) | Simulates trades on 1m candles with real prices, fees, slippage and funding | 2 ✓ |
 | Agent (`agent.py`) | One process: reader, market data, setup engine, tracker and paper account at every candle close | 2 ✓ |
 | Paper account + Risk Engine (`account/`) | Live-like ledger with all live rules; `PaperBroker` behind the broker interface | 3 ✓ |
-| Dashboard (`dashboard/`) | Monitoring and control in the browser: six pages, settings with an audit log, exchange keys, live preview | 4 ✓ |
+| Dashboard (`dashboard/`) | Monitoring and control in the browser: seven pages (Brain since 2026-11-13), settings with an audit log, exchange keys, live preview | 4 ✓ |
+| Pattern brain (`brain/`) | The agent's own chart reading on 15m/1h/4h/1d from its Binance candles (SMC [LuxAlgo] port, about 60 candle formations, chart patterns at three sizes, swing failure, Quasimodo, OTE, RSI divergence, oscillators, volume profile, Renko, Elliott, harmonics, moon); a setup library (lower-timeframe trigger x higher-timeframe place x stop rule x side) recorded as paper trades in its own `data/brain.db`, with a 4-year history (chance copies included) and a scoreboard. Started by the agent after each cycle (`tradeagent brain step`, idle priority); it only reads the journal and never trades (research/notes/2026-11-13-pattern-brain-design.md) | 2026-11-13 |
+| Market-flow recorder (`flow/`) | One long-running process (`tradeagent flow run`) that records Binance liquidation orders, aggregated trades per minute (taker side, $50k/$250k/$1M trades apart) and the order book every minute, plus Coinalyze's 1-minute liquidation history and 12-hour bars and the S&P 500's daily closes, in its own `data/streams.db`; each trade's context stores a summary known at the decision. Recorded only (research/notes/2026-11-18-new-data-plan.md) | 2026-11-18 |
+| Signal card (`setups/card.py`) | For each baseline signal: how often v4's trades like it won over 4 years (research/signal_card_history.json) and since 1 Aug (the journal, rebuilt daily), by coin and side, tier, stop distance, BTC's 12 h move and the two flags on forward trial; recorded in the trade's context, sent with the demo trade's phone message, shown on the trade detail and the Performance page (`dashboard/signal_card.py`). Display only | 2026-11-18 |
 | Settings store (`settings_store.py`) | Dashboard overrides of settings.yaml, validated and audited; the agent applies them every cycle | 4 ✓ |
 | Alerts (`alerts.py`) | Phone notifications through the ntfy app (Telegram is blocked from the VPS): failing reads and clock drift (agent), a silent agent (dashboard), notices (signal version, TradingView restart or update, demo trades); optional outside healthcheck ping; keys in `.env` | 5 ✓ |
 | Learning loop (`learning/`) | Research pack for Claude (`pack.py`); allowed changes (`space.py`); Experiment Manager: validation, history screen, forward judging, re-confirmation, promotion and lessons (`experiments.py`, `screen.py`); background jobs (`runner.py`) | 5 ✓ |
@@ -56,6 +59,8 @@ Research pack ──► Claude Code (Pro) ──► proposals
 | TradingView Desktop | GUI app in a logged-in Windows session, started with the debug port (`scripts/launch_tradingview_debug.ps1`) | Watchdog restarts it; on the VPS, Windows auto-logon brings it back after a reboot |
 | `agent` (Python) | Windows service or startup task | Auto-restart on crash |
 | `dashboard` (Python) | Windows service or startup task, `127.0.0.1:8080` | Auto-restart on crash |
+| `brain step` (Python) | Started by the agent after each cycle in its own process at idle priority (skipped while the last one runs); output in data/logs/brain.log | The next cycle starts it again |
+| `flow run` (Python) | Kept running by the agent (started after a cycle when its heartbeat in data/streams.db is older than 2 minutes), below-normal priority; exits when the agent's heartbeat is 15 minutes old; output in data/logs/flow.log | The next cycle starts it again |
 | Research (optional) | The agent writes the research pack daily; with `research.enabled` it also starts `claude -p "/research"` (needs the claude CLI and a Pro login) | Next day's run |
 
 TradingView Desktop is a GUI app, so it needs a logged-in user session. On the VPS, enable Windows auto-logon and **disconnect** RDP instead of signing out.
@@ -82,8 +87,9 @@ Tables are added by migrations when each phase designs them.
 | `indicator_settings` | Indicator inputs for each signal version | 1 ✓ |
 | `candles`, `funding`, `market_info` | The trading venue's OHLCV (1m, 5m, 15m, 1h), funding rates, step sizes, minimum orders and contract sizes; one venue at a time (`engine_state` key `market:venue`) | 2 ✓, 4.5 ✓ |
 | `open_interest` | The venue's 15m open interest snapshots; with a 15m Trendline breakout, OI rising > 1% in 4 hours makes a trade quality A | 2026-10-19 ✓ |
+| `market_flow` | Binance's 5m futures statistics: the taker buy/sell volume ratio and the top-trader and global long/short ratios. Each trade records them (with the 24 h efficiency ratio and the last funding rate) in `context_json.market_flow` for a forward check; no decision uses them | 2026-11-08 ✓ |
 | `setups` | Trigger events and their evaluation per variant | 2 ✓ |
-| `trades` | Exploration book: variant, entry / stop / target, fills, fees, net R, MFE / MAE, status, reason, simulator state | 2 ✓ |
+| `trades` | Exploration book: variant, entry / stop / target, fills, fees, net R, MFE / MAE, status, reason, simulator state. `context_json` holds what was known at the decision; recorded-only fields for forward checks: `market_flow` (2026-11-08), `crt`, the Candle Range Theory of the newest closed 4h / 1h candle and the 4h one before (2026-11-10), and `rsi_div`, the 15m RSI divergences confirmed in the last 12 candles (2026-11-13) | 2 ✓ |
 | `variants` | Parameters, role (baseline / challenger / retired), parent | 2 ✓ |
 | `engine_state` | Where the setup engine stopped, per coin and timeframe (restart-safe catch-up) | 2 ✓ |
 | `account_state`, `account_trades` | Paper account (live in Phase 6): balance, daily stop, every signal opened or rejected and why, USDT PnL | 3 ✓ |

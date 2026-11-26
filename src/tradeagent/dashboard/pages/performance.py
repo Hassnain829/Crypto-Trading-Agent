@@ -5,6 +5,7 @@ from __future__ import annotations
 from nicegui import ui
 
 from tradeagent.dashboard.data import Store
+from tradeagent.dashboard.signal_card import record_view
 from tradeagent.dashboard.widgets import (ChartOrEmpty, Section, Tile, bar_options, card, chart, column, empty,
                                           histogram_options, kpi_grid, line_options, money, palette, pct, progress, rr,
                                           set_options, set_series, signed_slot)
@@ -48,6 +49,10 @@ def build(store: Store) -> None:
     with card("Breakdowns", "The baseline's shadow trades split by one property at a time", classes="w-full"):
         breakdown_box = Section()
     chosen = {"tab": "Variant"}  # the breakdown tab the user picked: kept when the tables are rebuilt
+
+    with card("Signal record", "How often v4's signals were right (won = net R > 0, after costs): 4 years of the Python "
+              "replay and since 1 Aug on the agent's own data, one property at a time", classes="w-full"):
+        record_box = Section()
 
     with card("Go-live gate", "All checks must pass before live trading; you still decide", classes="w-full"):
         gate_box = Section(ui.column().classes("w-full gap-3"))
@@ -123,6 +128,9 @@ def build(store: Store) -> None:
                             empty("No trades in this period yet.")
             tabs.value = chosen["tab"] if chosen["tab"] in tab_items else "Variant"
         breakdown_box.show((per, repr(variant_rows), repr(group_rows)), breakdown_view)
+
+        record = store.signal_record()
+        record_box.show(repr(record), lambda: record_view(record))
 
         checks = tuple((c["name"], c["ok"], c["value"], round(c["progress"], 3)) for c in gate["gate"])
 

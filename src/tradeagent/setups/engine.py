@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import sqlite3
 import time
 from collections import Counter
@@ -27,7 +28,7 @@ from tradeagent.market.candles import SETTLE_MS, tf_ms
 from tradeagent.market.fear_greed import value_at as fear_greed_at
 
 MINUTE_MS = 60_000
-from tradeagent.setups import chart_patterns
+from tradeagent.setups import card, chart_patterns
 from tradeagent.setups.config import SetupParams, Variant
 from tradeagent.sim.simulator import Costs, TradeState, open_trade
 
@@ -45,6 +46,7 @@ OI_WINDOW_MS = 4 * 3_600_000
 SQZ_ON, SQZ_OFF = 5, 6  # Squeeze Momentum [LazyBear] state codes (the colorer's palette values)
 SQZ_BARS = 6  # recorded, not used for sizing yet: a squeeze released in the last 6 candles (research 2026-10-20)
 H4_MS = 4 * 3_600_000
+H1_MS = 3_600_000
 CHART_DAYS = 40  # 4h candles of the last 40 days (from the 15m candles) feed the chart-pattern breakouts
 CHART_BARS = 2  # a breakout in the last 2 closed 4h candles counts
 
@@ -75,6 +77,7 @@ class SetupEngine:
         self.dip_variants = [v for v in variants if v.params.entry.dip_5m_minutes]
         self._dips: dict[tuple[str, str, int, int], tuple[int, bool]] = {}
         self._charts: dict[tuple[str, int], int | None] = {}
+        self.cards = card.Cards(settings)
 
     def _get_state(self, key: str) -> int:
         row = self.conn.execute("SELECT value FROM engine_state WHERE key = ?", (key,)).fetchone()
@@ -366,6 +369,132 @@ class SetupEngine:
                         break
         return self._charts[key]
 
+    def _market_flow(self, symbol: str, at: int) -> dict[str, float | None]:
+        """Recorded on every trade for a forward check (the user, 2026-11-08; research/notes/2026-11-08-new-info-plan.md);
+        no decision uses it. Only data known at `at`, as in the research:
+        - er_24h: the efficiency ratio of the last 24 h of 15m closes (net move / sum of the moves)
+        - taker_1h / taker_4h: the taker buy/sell volume ratio over the complete 5m periods of the last 1 h / 4 h
+          (geometric mean; above 1 = more aggressive buying)
+        - top_account, top_position, global_account: the long/short ratios at `at` and (suffix _4h) 4 hours before
+        - funding: the last settled funding rate
+        None where the data is missing."""
+        out: dict[str, float | None] = {}
+        closes = [r[0] for r in self.conn.execute(
+            "SELECT close FROM candles WHERE symbol = ? AND timeframe = '15m' AND open_time + ? <= ?"
+            " ORDER BY open_time DESC LIMIT 97", (symbol, M15_MS, at))][::-1]
+        moves = sum(abs(b - a) for a, b in zip(closes, closes[1:]))
+        out["er_24h"] = abs(closes[-1] - closes[0]) / moves if len(closes) == 97 and moves > 0 else None
+        for name, n in (("taker_1h", 12), ("taker_4h", 48)):
+            values = [r[0] for r in self.conn.execute(
+                "SELECT value FROM market_flow WHERE symbol = ? AND kind = 'taker' AND time <= ? AND time > ?",
+                (symbol, at - M5_MS, at - M5_MS - n * M5_MS)) if r[0] and r[0] > 0]
+            out[name] = math.exp(sum(math.log(v) for v in values) / len(values)) if len(values) >= n // 2 else None
+        for kind in ("top_account", "top_position", "global_account"):
+            for suffix, when in (("", at), ("_4h", at - 4 * 3_600_000)):
+                row = self.conn.execute(
+                    "SELECT value FROM market_flow WHERE symbol = ? AND kind = ? AND time <= ? AND time > ?"
+                    " ORDER BY time DESC LIMIT 1", (symbol, kind, when, when - 30 * MINUTE_MS)).fetchone()
+                out[kind + suffix] = row[0] if row else None
+        row = self.conn.execute(
+            "SELECT rate FROM funding WHERE symbol = ? AND funding_time <= ? AND funding_time > ?"
+            " ORDER BY funding_time DESC LIMIT 1", (symbol, at, at - 9 * 3_600_000)).fetchone()
+        out["funding"] = row[0] if row else None
+        return out
+
+    def _flow(self, symbol: str, at: int) -> dict[str, Any] | None:
+        """The market-flow recorder's view at `at` (flow/context.py): taker and large-trade flow, liquidations and the
+        order book. Recorded only (the user, 2026-11-18); None when the recorder is off or has no database yet. A
+        failure must not stop the trade's record."""
+        if not self.settings.flow.enabled:
+            return None
+        from tradeagent.flow import store
+        from tradeagent.flow.context import flow_context
+
+        try:
+            conn = store.read_only(self.settings.resolve(self.settings.flow.db))
+            if conn is None:
+                return None
+            try:
+                return flow_context(conn, symbol, at)
+            finally:
+                conn.close()
+        except sqlite3.Error as exc:
+            log.warning("market flow of %s not recorded: %s", symbol, exc)
+            return None
+
+    def _card(self, v: Variant, symbol: str, side: str, quality: str, entry_ref: float, stop: float | None,
+              btc_change: float | None, failed: list[str], at: int) -> dict[str, Any] | None:
+        """The signal card (setups/card.py): how often the baseline's trades like this one won over 4 years and since
+        1 Aug, with the two flags on forward trial, for the phone message and the dashboard (the user, 2026-11-18).
+        Display only, and only for the baseline's signals of the last day (not for replays of old candles). A failure
+        must not stop the trade's record."""
+        if v.id != self.variants[0].id or stop is None or not entry_ref or at < now_ms() - card.RECENT_MS:
+            return None
+        try:
+            return self.cards.card(self.conn, v.id, symbol, side, quality, abs(entry_ref - stop) / entry_ref * 100,
+                                   btc_change, not failed, ", ".join(failed) or None, at)
+        except Exception as exc:
+            log.warning("signal card of %s not made: %s", symbol, exc)
+            return None
+
+    def _crt(self, symbol: str, at: int) -> dict[str, Any]:
+        """Candle Range Theory on the closed 4h and 1h candles at `at`, recorded on every trade for a forward check (the
+        user, 2026-11-10; research/notes/2026-11-10-smc-crt-plan.md, tier B2); no decision uses it.
+        - 4h / 1h: the newest closed candle (c2) against the one before it (c1). -1 when c2 went above c1's high and
+          closed back inside c1's range; +1 when it went below c1's low and closed back inside; 0 otherwise, also when
+          it went beyond both.
+        - 4h_prev: the same one 4h candle earlier (the research tier counts a CRT in either of the last two).
+        - 4h_range / 1h_range: c1's [high, low] (the CRT's target side).
+        Built from the 15m candles (UTC grid); None without all of them."""
+        out: dict[str, Any] = {}
+        for name, span, back in (("4h", H4_MS, 0), ("4h_prev", H4_MS, 1), ("1h", H1_MS, 0)):
+            end = at // span * span - back * span  # c2 ends here
+            per = span // M15_MS
+            rows = self.conn.execute(
+                "SELECT high, low, close FROM candles WHERE symbol = ? AND timeframe = '15m' AND open_time >= ?"
+                " AND open_time < ? ORDER BY open_time", (symbol, end - 2 * span, end)).fetchall()
+            if len(rows) != 2 * per:
+                out[name] = None
+                continue
+            c1, c2 = rows[:per], rows[per:]
+            c1_high, c1_low = max(r[0] for r in c1), min(r[1] for r in c1)
+            c2_high, c2_low, c2_close = max(r[0] for r in c2), min(r[1] for r in c2), c2[-1][2]
+            inside = c1_low < c2_close < c1_high
+            swept_high, swept_low = c2_high > c1_high, c2_low < c1_low
+            out[name] = (-1 if inside and swept_high and not swept_low
+                         else 1 if inside and swept_low and not swept_high else 0)
+            if back == 0:
+                out[name + "_range"] = [c1_high, c1_low]
+        return out
+
+    def _rsi_div(self, symbol: str, side: str, at: int) -> dict[str, Any]:
+        """The 15m RSI(14) divergence at `at`, recorded on every trade for a forward check (the user, 2026-11-13;
+        research/notes/2026-11-13-list-methods-plan.md, condition c-D1: with it v4's trades made +0.085 / +0.113R
+        against +0.034 / +0.031R in both halves, but the 3% tier failed the drawdown rule); no decision uses it.
+        - regular_with / regular_against: a regular divergence (pivots of 5 candles, 8-100 candles apart: the price makes
+          a lower low and RSI a higher low for a long) confirmed in the last 12 closed 15m candles, the trade's way / the
+          other way; *_ago is how many candles ago (None when there is none)
+        - hidden_with / hidden_against: the same for the hidden divergence (a higher low with a lower RSI low)
+        - rsi: RSI(14) at the newest closed 15m candle
+        From the 15m candles closed by `at` (the newest 600: RSI's smoothing has settled long before the last 12)."""
+        from tradeagent.brain import methods  # the brain's copy of research/tools/methods_lib.py
+
+        rows = self.conn.execute(
+            "SELECT high, low, close FROM candles WHERE symbol = ? AND timeframe = '15m' AND open_time + ? <= ?"
+            " ORDER BY open_time DESC LIMIT 600", (symbol, M15_MS, at)).fetchall()[::-1]
+        if len(rows) < 200:
+            return {"rsi": None}
+        h, l, c = (np.array([r[k] for r in rows], dtype=float) for k in range(3))
+        r = methods.rsi(c)
+        j, s = len(c) - 1, 1 if side == "long" else -1
+        out: dict[str, Any] = {"rsi": round(float(r[j]), 2) if math.isfinite(r[j]) else None}
+        for kind, hidden in (("regular", False), ("hidden", True)):
+            for name, d in (("with", s), ("against", -s)):
+                ago = [j - t for t, _ in methods.divergence(h, l, c, r, d, 5, hidden) if 0 <= j - t < 12]
+                out[f"{kind}_{name}"] = bool(ago)
+                out[f"{kind}_{name}_ago"] = min(ago) if ago else None
+        return out
+
     def _quality(self, symbol: str, side: str, at: int) -> tuple[str, str | None, float | None, int | None, float | None]:
         """Quality tier of a trade decided at `at`, its reasons, the 4-hour open interest change, the 4h chart
         breakout direction and BTC's change over settings.quality.btc_move_hours. "A" when one of the reasons that
@@ -552,6 +681,12 @@ class SetupEngine:
             "fear_greed": fear_greed,  # the Fear & Greed Index known at the decision
             "chart_4h": chart_4h,  # +1/-1: a 4h chart-pattern breakout up/down in the last 2 closed 4h candles; 0 none
             "btc_change": btc_change,  # BTC's change over settings.quality.btc_move_hours before the decision
+            "market_flow": self._market_flow(symbol, order_time),  # recorded only (2026-11-08), see _market_flow
+            "crt": self._crt(symbol, order_time),  # recorded only (2026-11-10), see _crt
+            "rsi_div": self._rsi_div(symbol, side, order_time),  # recorded only (2026-11-13), see _rsi_div
+            "flow": self._flow(symbol, order_time),  # recorded only (2026-11-18), see flow/context.py
+            "card": self._card(v, symbol, side, quality, entry_ref, None if problems else stop, btc_change, failed,
+                               order_time),  # display only (2026-11-18), see setups/card.py
         }
         if dip is not None:
             context["dip_entry"] = {"minutes": (dip[0] - order_time) // MINUTE_MS, "dip_found": dip[1], "missed": dip_missed}

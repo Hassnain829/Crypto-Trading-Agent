@@ -356,4 +356,21 @@ CREATE TABLE IF NOT EXISTS fear_greed (
 );
 """,
     ),
+    (
+        17,
+        "market flow",
+        """
+-- Binance USD-M futures statistics every 5 minutes, recorded on each trade for a forward check (the user,
+-- 2026-11-08; research/notes/2026-11-08-new-info-plan.md). kind: taker = the taker buy/sell volume ratio of the 5m
+-- period that STARTS at time (as Binance stamps it); top_account / top_position = the top traders' long/short ratio
+-- by accounts / by positions, and global_account = all accounts', each a snapshot taken at time. ms UTC.
+CREATE TABLE IF NOT EXISTS market_flow (
+    symbol TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    time INTEGER NOT NULL,
+    value REAL NOT NULL,
+    PRIMARY KEY (symbol, kind, time)
+);
+""",
+    ),
 ]

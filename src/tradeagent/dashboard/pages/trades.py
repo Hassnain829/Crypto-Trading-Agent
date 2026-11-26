@@ -8,6 +8,7 @@ from nicegui import ui
 
 from tradeagent.dashboard.data import DAY, Store, day_start, now_ms
 from tradeagent.dashboard.rules_text import describe
+from tradeagent.dashboard.signal_card import card_panel
 from tradeagent.dashboard.widgets import (card, chart, chip_slot, column, empty, kv, lazy_tab_panels, money, palette,
                                           pct, rr, set_rows, signed_slot, tab_shown, tz_label, when)
 
@@ -232,6 +233,10 @@ def detail(store: Store, d: dict[str, Any], close) -> None:
                 with ui.column().classes("gap-0"):
                     ui.label(k).classes("kv-key")
                     ui.label(v).classes("text-sm")
+    if ctx.get("card"):
+        with card("Signal card", "How often v4's trades like this one won (net R > 0), recorded at the signal: 4 years "
+                  "of the Python replay and since 1 Aug on the agent's own data", classes="w-full"):
+            card_panel(ctx["card"])
     if d["legs"]:
         with card("Exit legs"):
             ui.table(rows=[{"id": i, "time": when(leg["time"]), "reason": leg["reason"], "price": f"{leg['ref']:g}",

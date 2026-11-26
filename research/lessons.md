@@ -502,3 +502,282 @@ Trading only against the 4h Zero Lag trend passes overall but fails half 1 badly
 ## 2026-11-05 · session_04_24_v4 · {"filters":{"session_utc":[4,24]}}
 (auto) Rejected on history before any forward trade: expectancy +0.288R is not 0.05R above the baseline's +0.274R; half 1: +0.114R, below the baseline's +0.211R
 Skipping 00-04 UTC on v4 gains only +0.014R overall (+0.288R vs +0.274R) and fails half 1 badly (+0.114R vs +0.211R). The forward bucket (5 trades, -0.500R, 4 of 6 stops) is the same story as session_08_24 and session_04_20: the night hours are weak only in the recent regime, and in the earlier half they carry good trades. Now tested on three baselines (04-20, 08-24, 04-24), every time failing one half: do not propose session_utc filters again until the forward test has about 100 trades per hour bucket or the history covers several regimes. Five losing night trades are not evidence.
+
+## 2026-11-08: opposite signals while a position is open, on v4 (research/notes/2026-11-08-opposite-plan.md)
+
+- **Keep "opposite skipped".** The test ran on v4's 4 years with the agent's own account engine, which was checked
+  against the real demo trade by trade. Skip ends highest at $1,751. The others:
+  - reverse $303
+  - hedge $491
+  - the user's probability rule $771 to $1,028
+  - expected profit $1,044
+  - the older B closes $557
+  - a losing position closes $1,024
+- **Per opposite signal (706 of them):**
+  - The open trade held made -0.227R; closed at the new fill it would have made -0.304R.
+  - The new trade made +0.024R.
+  - The gain from switching is about 0 (t from -0.70 to +0.51).
+- **Only an open trade at -0.5R or worse gains from a switch** (+0.11R a pair).
+  - As an account rule that still loses over 4 years and in 2024-26.
+  - The -0.25R line had the best 4-year account, but it failed 2024-26, the last year and since Aug.
+- **Since Aug, the opposite trades were good** (+0.31R on 34 pairs), and two switch versions would have made a little
+  more. That is the strong recent regime, the same one that made v4 +0.34R a trade against +0.04R over 4 years.
+- **Do not propose reverse, hedge or switch rules again** without a much larger forward sample. Re-run
+  opposite_test.py on new data instead.
+- **v3.1 (the strategy before v4):**
+  - since Aug $496 (DD 24%) against v4's $408 (DD 12%)
+  - since 10-24 +10.6% against +7.0%
+  - over 4 years -58% against +1,067%
+  - Do not go back.
+
+## 2026-11-08: independent audit, scalping, predictability (research/notes/2026-11-08-audit-and-scalp.md)
+
+- **The data and the simulation are right.** The checks were written fresh:
+  - no missing candles
+  - random candles identical to Binance's API
+  - 765/765 trade results re-walked
+  - live trades rebuilt from the candles 16/16
+  - the opposite accounts reproduced by a plain account
+  - no look-ahead in the engine
+- **The Python Q-Trend copy matches TradingView on about 80% of XRP/SOL flags but only about 30% on ETH** (path
+  dependence of the trend line). The results evened out in Aug-Oct (+0.348R vs +0.353R).
+- **A new v4 trade's success is barely predictable** (out-of-sample AUC 0.55-0.56). Tier, STRONG and squeeze add
+  nothing beyond the target's distance. Probability rules on today's features act close to random.
+  - Any new data must lift this AUC clearly above 0.55 out of sample to be worth building on.
+- **Scalping fails:**
+  - every signal taken at once: 4 years $150 to $64-$74, since 10-24 -36%
+  - a 1R scalp target: $2
+  - 5m signals: $10
+  - Entering at once with the minimum stop (= the no_dip challenger) is the only close one, and the forward test
+    decides it.
+- **After BTC -2% hours, XRP and SOL bounced about +1.2% over 12 h on average, in both halves** (descriptive). Do not
+  build "short the crash". The bounce is a hypothesis to test.
+
+## 2026-11-08: new information, market states, ML grading, indicator tournament (research/notes/2026-11-08-new-info-plan.md)
+
+- **The tool:** fastbt.py reproduces the agent's engine (7606/7606 setups, 6576/6576 trades). Use it for fast research
+  on v4's rules.
+- **Indicator tournament:** Q-Trend is the best of 19 triggers in v4's framework (+0.042R a trade, both halves +0.042).
+  - Supertrend, Donchian, MACD, Chandelier, Ichimoku and EMA cross are lower.
+  - UT Bot, Range Filter, SSL, PSAR, WaveTrend, Heikin-Ashi, HalfTrend, Hull, KAMA and Zero Lag are about 0 or negative
+    and ruin the account.
+  - Do not swap the trigger for another standard indicator.
+- **Binance 5m derivatives data** (open interest, long/short ratios, taker flow, funding): every feature has AUC 0.44-0.54.
+  The ML grade's walk-forward AUC is 0.50 / 0.53, so it fails.
+  - The small consistent effects: taker flow with the trade is better; crowded funding and top-trader positioning with
+    the trade are worse.
+- **Trend pullbacks (-0.068R) and the post-crash bounce (-0.095R) lose in both halves.**
+- **v4 trades at a 24 h efficiency ratio of 0.2 or more made +0.185R** against +0.031R (only 7% of trades). Record it
+  forward; do not filter on it.
+
+## 2026-11-08: the confirmation slot and the chart studies (research/notes/2026-11-08-new-info-plan.md, follow-up)
+
+- **On v4's 4 years, Klinger is the weakest of 11 confirmations:** +0.042R a trade against +0.053R with no
+  confirmation, CMF or taker buying, and +0.051R with MFI.
+- **Since Aug it is the best:** +0.337R and the highest account.
+- None passes the fixed rule (the since-Aug check). Test "no Klinger" as a shadow challenger rather than switching.
+- **Tier A works forward:** 38 trades +0.573R vs B +0.255R; the Trendline reason +0.556R.
+- **Squeeze adds nothing** (forward +0.008R on 10 trades). Zero Lag and ATP MACD do not affect any decision.
+- **No variant uses the 5m charts.**
+- **The trades now record `market_flow`** (efficiency ratio, taker flow, long/short ratios, funding) for a forward check.
+
+## 2026-11-10: no trade for five days in a falling market (research/tools/skip_check.py)
+
+- **The v4 code is not broken.** A fresh rebuild from the TradingView snapshots and Binance candles, written without the
+  agent's code, matched all 24 baseline signals since 11-05: every confirmation, expiry and stop. No 15m read was
+  missed.
+- **The pause was the 1.5% minimum stop.** BTC fell 5.5% on 11-05, then crept lower in small 15m candles: XRP -17%,
+  ETH -13%, SOL -11% in five days. Of 20 confirmed signals, the minimum stop skipped 17, one limit did not fill, the
+  opposite rule skipped one, and the XRP short of 11-10 09:20 opened.
+- **This week the rule cost a little.** The 8 skipped shorts made +7.56R (6 targets) and the 5 skipped longs -5.60R
+  (all stops): +1.96R in total.
+- **Since 1 Aug it saved a lot.** 313 skipped signals closed at -55.3R: -36.6R in the replay to the switch and -18.7R
+  live since 10-24.
+  - Shorts only: -8.9R.
+  - With the 4h Zero Lag trend: -32.6R.
+  - With the 1h trend: -8.6R.
+- No exception to the minimum stop by side or by trend survives since Aug. Catching slow multi-day falls needs a
+  slower engine, not a looser 15m stop.
+
+## 2026-11-10: the minimum stop on v4, raised and lowered (research/tools/min_stop_sweep.py)
+
+- **1.5% is the peak on v4, over 4 years and since Aug.**
+  - 4 years: +0.042R, $150 -> $1,248.
+  - Since Aug (TradingView flags): +0.344R, $346 (DD 10%).
+  - Lower: 1.25% gives $494 / $279, 1.0% $482 / $256, 0.75% $83 / $217, none $9 / $181.
+  - Higher: 1.75% gives $741 / $266, 2.0% $649 / $221, 3.0% $271 / $143.
+- **Every stop band under 1.5% loses since Aug** (-0.18R to -0.34R a trade, 1.0-1.25% about 0). Over 4 years they are
+  at -0.10R to -0.15R, except 1.0-1.25%, which is about 0 but negative in half 1.
+  - The profit is in 1.5-3% stops (since Aug +0.37R and +0.62R).
+- **Sudden moves are never blocked.** After a 1.5%+ move in the confirming candle and the one before, 100% of the
+  signals had a stop of 1.5% or more (4 years 470, since Aug 17): the move itself widens the 10-candle swing. They did
+  about average (4 years +0.055R; since Aug -0.03R). The minimum stop blocks only slow, small-candle markets.
+- fastbt with the TradingView flags reproduces the agent's trades since Aug (138 trades, +0.344R vs +0.343R).
+
+## 2026-11-10: the swing stop over fewer candles (research/tools/lookback_sweep.py)
+
+- **A shorter swing puts the stop closer, so the 1.5% minimum blocks even more signals.**
+  - Median stop by lookback: 3 candles 0.70%, 5 candles 0.96%, 7 candles 1.18%, 10 candles 1.47%.
+  - Signals passing 1.5%: 17%, 27%, 37% and 48%.
+  - Trades since 11-05: 0, 1, 2 and 2.
+- **With the 1.5% minimum, 10 candles stays best since Aug.** The accounts:
+  - 3 candles: $102 over 4 years, $168 since Aug
+  - 5 candles: $42 / $221
+  - 7 candles: $1,065 / $250
+  - 10 candles: $1,299 / $360
+- **Lowering the minimum as well makes it worse.** Over 4 years every 3/5/7-candle combination with a 0–1.25% minimum
+  ends between $0 and $357. 7 candles with 0.5% gives $314 since Aug but $3 over 4 years.
+- **8 candles is better over 4 years but fails.** It gives $1,912 against $1,299, and +0.081R against +0.042R in
+  2022-24. But it is weaker in 2024-now (+0.039R vs +0.043R) and since Aug ($313 vs $360). It also failed on the older
+  baseline (10-22).
+- 12, 15 and 20 candles are all worse. Keep 10.
+
+## 2026-11-10: SMC (LuxAlgo) and CRT, with and without v4 (research/notes/2026-11-10-smc-crt-plan.md)
+
+- **smc_port.py is an exact copy of Smart Money Concepts [LuxAlgo] v7.0** with the user's settings: 17,917/17,917 values
+  equal TradingView's on the user's chart.
+  - The script runs from the symbol's first candle.
+  - Pine's for...in with remove() skips the next element.
+- **CRT loses after costs.**
+  - 4h + 15m CISD/FVG (the reel): 917 trades, 57% won, -0.035R, $150 -> $61.
+  - 1h + 5m: -0.057R, $8.
+  - It wins often, but a win (~0.7R) is smaller than a loss.
+- **The SMC ladder loses badly** (4h trend, 15m CHoCH, order-block entry, tight stop, 3R): 24% won, -0.255R. Tight
+  stops lose here again.
+- **With v4, SMC makes things worse or fails a half:**
+  - 3% with the 4h SMC trend: those trades are worse (+0.019R vs +0.064R).
+  - Skip against the 4h trend: $143.
+  - Stop at the 15m structure: $130.
+  - Target at SMC liquidity: $718 vs $1,299.
+  - 3% after a 4h CRT: better in 2024-now, worse in 2022-24, DD 69%.
+- Do not propose SMC/CRT entries, stops, targets or trend filters again on these coins. B2 (CRT as a tier) is the only
+  idea worth a forward record.
+
+## 2026-11-10: how the coins behaved by half-year (research/tools/regime_look.py)
+
+- **Trend strength did not change much.** The 30-day efficiency ratio averaged 0.16-0.24 in every half since 2022-10:
+  about 0.19 before 2024-10 and 0.20 after.
+- **The last two years were not one regime:**
+  - 2024-10: XRP +250%
+  - 2025-04: up
+  - 2025-10: a crash, -52% to -63%
+  - 2026-04 to now: the quietest half (volatility 54% against 68-102% before)
+- **In the current half the median 10-candle 15m swing is 1.0-1.15%**, below the 1.5% minimum stop. That is why v4
+  takes few trades now.
+- **Judged on 2024-10..now alone, the SMC/CRT ideas still fail.** Only the CRT tier (B2) is better there: +0.068R
+  against +0.022R.
+
+## 2026-11-10: adaptive selection, "use what works now" (research/notes/2026-11-10-adaptive-plan.md)
+
+- **Quarterly re-picking on the last 12 months (S12) passes**: from 2023-10, $1,280 vs v4's $798. Each half is higher,
+  half 1 barely ($277 vs $272). Since Aug (TradingView flags) $408 vs $360.
+- **On the last 24 months (S24) it fails**: half 1 is $117 vs $140.
+- **Most of the gain is MFI 14 in Klinger's slot (P2)**, picked from 2025-10 on. Alone, from 2023-10: $1,535 vs v4's
+  $798. Since Aug on the exact TradingView flags: $366 vs $360.
+- Klinger's 4-year weakness keeps showing. The forward test of MFI (and candle-only) as shadow challengers is the next
+  step. Do not switch the demo on this alone.
+
+## 2026-11-13: SMC setup mining (research/notes/2026-11-10-smc-setup-mining-plan.md, smc_mining.py)
+
+- **The search:** 5,848 setups.
+  - 17 starts: the plan's T1-T9, plus 8 popular SMC/ICT models (sweep-shift-FVG, BOS + OB retest, OTE on 15m/1h/4h legs, breaker, turtle soup, Judas swing).
+  - Each alone or with 1-2 of 18 conditions: HTF trends, premium/discount, HTF OB/FVG, liquidity taken, candles, BTC, 4h CRT, the fib OTE zone, killzones.
+- **Passes equal chance:** 4 pass all three steps vs 3.0 by chance (mirror / shuffled labels). The passes lean on BTC's 12 h move (already v4's tier A) or on premium/discount, and the v4 tiers fail the drawdown rule.
+- **Every SMC model alone loses or is about 0 after costs** (accounts from $150 over 4 years: $9 to $282).
+  - The famous sweep-shift-FVG model made +0.14R on 2022-24 longs, then turned negative.
+  - The three best setups of 2022-24 lost money from 2024-10.
+- **OTE on a 15m leg (Fibonacci 0.705, stop at the leg's start) is the least bad.** It makes +0.061R a trade over 4 years, and its mirror is negative in all periods.
+  - With v4 the account is $4,576 vs $1,359. About $600 of that is slot interplay, and since Aug it is lower ($364 vs $377).
+  - It failed the fixed per-side bar and was found after many looks. Test it only pre-registered, on unseen coins.
+- **Lesson:** a combined account can rise a lot just because one book's positions block the other's trades: slots alone gave +$624 here. Compare against the same trades at R = 0, and judge by R a trade.
+- Do not propose SMC/ICT models, sweeps, OB/FVG entries, killzones or HTF-trend filters again on these coins.
+
+## 2026-11-13: SMC location + chart/candle pattern triggers, higher > lower timeframe (smc_patterns.py)
+
+- **The search:** 4,224 setups (pairs 4h>15m, 1h>15m, 4h>1h, 1d>4h).
+  - triggers: 8 candle formations, 6 chart patterns at 3 frame sizes, Quasimodo, SFP, CHoCH
+  - locations: 7 SMC zones or none
+- **Chance checks:** the mirror, plus time-shifted trades (the same trade 1-30 days away). The mirror alone is biased when stops sit at structure levels.
+- **Candle formations on 15m/1h lose after costs, and their shifted copies lose as much.** On 4h they are about 0.
+- **SMC locations do not improve patterns on average.** Only a recent 4h liquidity sweep helped 15m patterns: 14 of 33 better in both halves vs 4/4 by chance.
+- **Robust setups equal chance** (57 vs 56/57), mostly shorts riding the period's drift.
+  - "Works now" exceeds chance (95 vs 63/40): the mood changed.
+  - **But picking last year's best each quarter lost badly** (picks -0.07R a trade; v4 + picks ruined).
+- **Frame size:** bigger patterns (k5-k8 pivots, about 100-160 candles) lose less than small ones (k3, about 60 candles) on 15m.
+- **Lesson:**
+  - Single setups that are positive every year appear by chance in a search this size. Check their neighbours (frame, timeframe, stop rule) and the shifted copy before believing them.
+  - Do not pick strategies by their last 12 months' results on these coins.
+
+## 2026-11-13: the SMC/pattern candidates on unseen coins (unseen_test.py; notes 2026-11-13-unseen-coins-plan.md)
+
+- **The test:** pre-registered rules, on BTC and AVAX (2022-10..2026-10) and 8 coins never used (ADA, BNB, DOGE, LINK, LTC, NEAR, SUI, ZEC; 2025-06..2026-10).
+- **All five candidates fail:**
+  - OTE-15m: +0.025R a trade (752 trades), BTC/AVAX negative in both halves, half the coins positive.
+  - Bearish 15m CHoCH at a 4h key level: +0.056R, but its time-shifted copies made +0.085R.
+  - Bearish 4h SFP: +0.030R (k5), -0.005R (k8). Bearish 15m H&S k5: -0.010R.
+  - The 4h sweep as a place for 15m patterns: 7 of 33 triggers better, against 14 for the mirror.
+- **The OTE short side:** +0.212R on the 1.5-year coins (the 2025-26 fall) but -0.241R on BTC/AVAX in 2022-24. A side that rides the period's trend is the mood, not an edge.
+- **v4 on BTC/AVAX: -0.017R a trade.** v4 is tuned to XRP/SOL/ETH.
+- **Lesson:** the "least bad" setup of a search of thousands does not survive new coins. Each candidate had looked positive in every year on XRP/SOL/ETH.
+- **Also found:** the ctypes call meant to run research at Idle priority had failed silently in every tool (a 64-bit handle). Fixed with `ctypes.c_void_p(-1)`. Before 11-13 the research ran at Normal priority.
+
+## 2026-11-13: the video list (RSI divergence, stochastic, volume profile, moon, Renko, Elliott, harmonics) (list_methods.py)
+
+- **Alone, no method beats chance:** robust 4 vs 7 / 6 by chance. On 15m every method loses after costs; on 1h/4h they are about 0. The three candidates (1h Elliott wave 5 shorts, 4h value-area breakout shorts) fail on the unseen coins.
+- **Moon phases:** new moon long / full moon short lost (-0.34R in 2024-now); the opposite won only because of the period's drift.
+- **Harmonics with exact ratios are rare** (a few dozen a frame in 4 years) and noisy.
+- **On v4, only the 15m regular RSI divergence passed the R split** (+0.085 / +0.113R with it vs +0.034 / +0.031R without, above all 5 shuffles). As a 3% tier the account rose ($1,808 vs $1,359; since Aug $441 vs $377), but the drawdown went from 58% to 63%, just over the limit. As a filter half 1 was lower. **It fails by the rule**; it is a candidate for a forward record only.
+- **One-half wonders again:** entry below the 15m point of control was +0.23R better in 2022-24 and slightly worse after; the 4h Elliott setup was the reverse.
+- **Gann angles were not tested:** an angle needs a price-per-candle unit that is a free choice on crypto.
+- **Per coin (11-13, per_coin_1113.py):** the candidates were positive on XRP/SOL/ETH (the bearish 15m H&S k5 on all three in both halves) and failed on ten new coins. The 15m RSI divergence split on v4 comes from SOL and ETH (2024-now); XRP shows none.
+
+## 2026-11-14: web research: how others build trading agents and what predicts (notes 2026-11-14-web-research-agents.md)
+
+- **LLMs as the trader lose live.**
+  - Alpha Arena season 1 (real money, BTC/ETH/SOL/BNB/DOGE/XRP perps, 17 days): 4 of 6 models lost (GPT-5 about -63%, Claude Sonnet 4.5 about -31%).
+  - The 2026 season: 6 of 32 results were profitable.
+  - Production LLM fleets on Hyperliquid had no directional edge.
+  - LLM backtests are inflated by memorized history ("profit mirage": about -50% after the model's cutoff).
+- **What funds do instead:** the LLM researches (data mining, code, backtests), and strict tests plus people decide (Man Group AlphaGPT, Microsoft RD-Agent(Q)). This is this project's design.
+- **Short-horizon prediction is weak everywhere.**
+  - Crypto prices are close to Brownian noise, and naive forecasts beat ML/DL models.
+  - Time-series foundation models barely beat a random walk on returns.
+  - Deep RL results are mostly backtest overfitting.
+  - No live evidence was found of a self-learning agent beating the market.
+- **The strongest outside evidence is daily trend following**, matching our 10-21/10-29 tests.
+  - Zarattini, Pagani & Barbon 2025: an ensemble of 9 Donchian lookbacks with a 25% annual volatility target, long-only.
+  - Man Group: best with 10-15 coins.
+- **Lesson:** to tell a +0.1R difference needs about 600-1,200 trades, which is 1-2+ years for this agent. Do not propose fast self-learning, LLM trade decisions, RL agents or price-forecast entries. The next gain is a second, independent engine (the daily trend), tested pre-registered first.
+
+## 2026-11-14: forecast cones and the claude-trading-skills repo (cone_check.py; notes 2026-11-14-repo-and-cone.md)
+
+- **A no-AI cone is already "accurate".** The last 14 days' hourly volatility × √horizon contained the next 24 h close 75-77% of the time inside ±1σ, and 90-92% inside the 90% cone, on XRP/SOL/ETH 1h (2026-06..11).
+- **Direction is a coin flip.** "The same way as the last 4 h / 24 h" was right 46-49%.
+- **How to judge a forecast tool:** "inside the cone" measures the range only. Judge it by its direction calibration and against this no-AI cone.
+- **tradermonty/claude-trading-skills:**
+  - 74 Claude skills for part-time US-stock traders, "process over prediction", none empirically validated.
+  - The only crypto skill is a heuristic regime score.
+  - Borrow the ideas only: a residual-edge check (strategy vs holding the coin), the > 50% drawdown red flag (v4's 4-year DD is about 60%), and rotation momentum as an untested family for the daily trend engine.
+
+## 2026-11-18: opposite skips forward, huge candles, the Kronos result (notes 2026-11-18-opposite-bigcandles-kronos.md)
+
+- **The opposite rule keeps paying forward.** Since the v4 switch it rejected 10 signals: 2 targets, 8 stops, net -5.42R avoided. In the 11-15..11-17 chop the shadow baseline lost -9.20R while the account made +$2.34. The ETH short that "hit its target" on 11-17 was skipped by the minimum stop; the two the opposite rule blocked lost.
+- **A real reversal stops the old position first;** the opposite rule only blocks signals inside the old trade's range (chop), where both sides lose.
+- **Huge 15m candles (big_candles.py, 2024-07..11-14):** only 1.6% of v4 trades were on the wrong side; stops held (worst -1.10R, gaps modelled). Trades chasing the candle in the next 6 h lost (-0.117R, 34), trades against it won (+0.693R, 18). The worst moment was 4 stops in one 15 minutes (-4.1R). The risk is correlation across XRP/SOL/ETH, not the single candle.
+- **Kronos fails its pre-registered test:** +24h direction 50.1%, Brier 0.45 (overconfident), its cone held 14% instead of 68%. Trades it agreed with did worse (+4h about -0.19R in both halves), not explained by momentum (kronos_vs_momentum.py): a post-hoc lead for unseen coins only. Do not put Kronos into decisions; use the no-AI cone for any range display.
+
+## 2026-11-18 (2): the odds of a signal, the shadow since August, the free data (notes 2026-11-18-signal-odds-and-new-data.md)
+
+- **Q-Trend alone is a coin flip after costs:** every arrow traded at once won 42% (4 years, 7,410; since 08-10, 566); a 1.5R target needs about 42%. v4's confirmation and filters make the edge: taken trades won 43.4% (+0.041R) over 4 years and 54.2% (+0.322R) since 08-10, while the signals they skipped won 33% since 08-10 (-68.5R).
+- **One probability per signal from coin, side, stop size, BTC 12 h, 1h/4h/15m volume, volatility and session has no skill:** AUC 0.50/0.51 across halves. Higher-timeframe volume helped in 2022-24 and not in 2024-26.
+- **The shadow's best challenger is news_filters** (24 trades +0.733R vs the baseline's 35 at +0.240R since 10-24); extreme Fear & Greed trades lost forward. Still a small sample.
+- **Free history exists for order book depth (Binance bookDepth since 2023-01, with broken days) and quarter-hour order flow (1m klines' taker volume); not for liquidations** (Coinalyze keeps ~2,000 intraday points; CoinGlass is paid). Liquidation heatmaps are models from OI and leverage.
+
+## 2026-11-18 (3): the new data, pre-registered (notes 2026-11-18-new-data-plan.md)
+
+- **2 of 25 checks pass; about 1.25 would by chance.**
+  - Quarter-hour order flow: 0 of 6. The paper's 4-12 h claim is 50% on XRP/SOL/ETH.
+  - Order book depth (Binance bookDepth 2023-01..2026-10): 0 of 6. A book leaning the trade's way was slightly worse (-0.01 to -0.08R); the hourly imbalance sign is right 50.2-50.8% and loses after costs.
+  - Liquidations: 1 of 6. Trades after a busy 24 h (the top third of 90 days) did better, +0.12 to +0.15R; as a 3% tier the account test passes narrowly. The liquidation-map "magnet" was wrong: price moved toward the bigger estimated cluster only 48% of the time.
+  - Macro: 1 of 7. Trades against the S&P 500's previous-day move did better in both halves and on every coin; as a 3% tier the account test passes, with a deeper half-2 drawdown. Regime, dollar, VIX, the CPI/FOMC/NFP windows and stablecoins fail.
+- **Lesson:** order flow, the order book and the liquidation map, as free data on 15m-12h horizons, do not add to v4 and do not predict by themselves. The two passes are recorded forward (flow_forward.py) and change nothing without the forward record and the user's yes.

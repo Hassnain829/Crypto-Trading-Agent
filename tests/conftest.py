@@ -18,6 +18,7 @@ def settings(tmp_path: Path) -> Settings:
     loaded = load_settings(REPO_ROOT)
     loaded.journal.path = str(tmp_path / "journal.db")
     loaded.logging.file = str(tmp_path / "logs" / "agent.log")
+    loaded.flow.db = str(tmp_path / "streams.db")  # never the live recorder's database
     # Tests use a fixed coin universe (XRP, LINK, SOL), independent of the coins traded live.
     sym = loaded.exchange.symbols
     sym.clear()

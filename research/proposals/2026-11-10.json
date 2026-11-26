@@ -1,0 +1,5 @@
+{
+  "summary": "Pack 06:16 UTC 11-10: no new closed baseline trades for the fifth run in a row. Baseline 16 forward trades, 56% won, +0.350R a trade, +5.6R, PF 1.76, max DD 3.2R; SOL 9 trades -0.187R, XRP 5 +0.830R, ETH 2 +1.567R; 00-04 UTC 5 trades -0.500R; all unchanged. One new min_stop_pct skip: 50 at -0.448R became 51 at -0.460R, so the new one lost about 1.1R; the filter stays clearly positive. btc_against unchanged (3 skipped at -0.660R). no_dip took one more trade: 20 trades +0.334R (was 19, +0.407R), now just below the baseline's +0.350R. no_btc_skip 19 +0.190R, short_strong_sell 10 +0.114R, news_filters equal to the baseline. All are taking trades, none broken, none decided. 7 shadow trades are open. No proposals, on purpose: the baseline history has only 16 trades, so no change can reach 15 trades in each half of the screen, and every rule the pack points to is already settled by lessons (session_utc, htf, min_stop_pct, stop.multiplier, break-even, confirmation.window) or rests on too few trades.",
+  "proposals": [],
+  "lessons": []
+}

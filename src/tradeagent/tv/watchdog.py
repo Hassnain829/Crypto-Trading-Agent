@@ -44,6 +44,8 @@ class Watchdog:
         self._stuck_since: dict[str, float] = {}
         self._duplicates: set[str] = set()
         self._last_restart: float | None = None  # monotonic time of the last memory restart
+        self._not_ready = 0  # cycles in a row with AGENT tabs missing and no chart ready to open them
+        self._last_stuck_restart: float | None = None  # monotonic time of the last restart for that
 
     async def pages(self) -> dict[str, ChartPage]:
         return pages_by_layout(await self.cdp.chart_pages())
@@ -121,11 +123,15 @@ class Watchdog:
 
         pages = await self.pages()
         missing = [layout_id for layout_id in self.required if layout_id not in pages]
-        if missing:
+        if not missing:
+            self._not_ready = 0
+        else:
             opener = await self._ready_page()
             if opener is None:
+                self._not_ready += 1
                 actions.append("could not open the missing AGENT layouts: TradingView is not ready")
             else:
+                self._not_ready = 0
                 for layout_id in missing:
                     try:
                         await self.cdp.evaluate(opener, js.open_layout_tab(layout_id), await_promise=True)
@@ -186,6 +192,38 @@ class Watchdog:
         result = await asyncio.to_thread(self._launch)
         await self._wait_for_restored_tabs(RESTORE_WAIT_S)
         return f"TradingView used {mb:.0f} MB; restarted it ({result})"
+
+    async def restart_if_stuck(self, seconds_left: float) -> str | None:
+        """End every TradingView process and start it again when its debug port answers but the AGENT tabs have been
+        missing with no chart ready for tradingview.stuck_restart_cycles cycles in a row.
+
+        On 2026-11-02 and 2026-11-21 a memory restart gave a TradingView without any window or chart tab: the port
+        answered, so nothing was started again, and the agent read nothing for 30 min and almost 5 hours. Only ending
+        all its processes helped. Called right after a cycle like restart_if_heavy, at most once per
+        stuck_restart_gap_min. Returns what was done, or None."""
+        tv = self.settings.tradingview
+        if not tv.stuck_restart_cycles or self._not_ready < tv.stuck_restart_cycles:
+            return None
+        if (self._last_stuck_restart is not None
+                and time.monotonic() - self._last_stuck_restart < tv.stuck_restart_gap_min * 60):
+            return None
+        if seconds_left < RESTART_NEEDS_S:
+            return None  # too close to the next candle close: a later cycle restarts it
+        self._last_stuck_restart = time.monotonic()
+        cycles = self._not_ready
+        log.warning("TradingView has had no chart ready for %d cycles: ending all its processes and starting it again",
+                    cycles)
+        await asyncio.to_thread(close_tradingview, True)  # forced: the stuck app had no window to close
+        await self._port_closed(15)
+        result = await asyncio.to_thread(self._launch)
+        await self._wait_for_restored_tabs(RESTORE_WAIT_S)
+        try:
+            pages = await self.pages()
+        except CDPError:
+            pages = {}
+        back = sum(1 for layout_id in self.required if layout_id in pages)
+        return (f"TradingView had no chart ready for {cycles} cycles; ended it and started it again ({result}); "
+                f"{back}/{len(self.required)} AGENT tabs back")
 
     async def _port_closed(self, timeout_s: float) -> bool:
         deadline = time.monotonic() + timeout_s

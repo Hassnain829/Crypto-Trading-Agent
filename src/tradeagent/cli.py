@@ -102,7 +102,29 @@ def main(argv: list[str] | None = None) -> int:
     ex_promote.add_argument("--yes", action="store_true")
     ex_promote.add_argument("--early", action="store_true", help="also before it has won twice (recorded as early)")
 
+    brain = commands.add_parser("brain", help="the pattern brain: chart reading, setup library, scoreboard")
+    brain_cmd = brain.add_subparsers(dest="action", required=True)
+    brain_cmd.add_parser("step", help="read the newest candles, record fired setups, move paper trades (the agent's job)")
+    bb = brain_cmd.add_parser("backfill", help="run the setup library over the research history from 2022-10 (once)")
+    bb.add_argument("--coin", action="append", help="only this coin (repeatable)")
+    brain_cmd.add_parser("scores", help="rebuild the scoreboard now")
+    bn = brain_cmd.add_parser("notes", help="print the newest chart notes")
+    bn.add_argument("--coin")
+
+    flow = commands.add_parser("flow", help="the market-flow recorder: liquidations, large trades, order book")
+    flow_cmd = flow.add_subparsers(dest="action", required=True)
+    flow_cmd.add_parser("run", help="record until the agent stops (the agent's job)")
+    flow_cmd.add_parser("status", help="what the recorder has stored")
+
     args = parser.parse_args(argv)
+    if args.command == "brain":
+        from tradeagent.brain import commands as brain_commands
+
+        return brain_commands.run(args)
+    if args.command == "flow":
+        from tradeagent.flow import commands as flow_commands
+
+        return flow_commands.run(args)
     if args.command == "dashboard":
         from tradeagent.dashboard.app import run as run_dashboard
 

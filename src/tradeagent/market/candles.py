@@ -236,6 +236,35 @@ def sync_open_interest(conn: sqlite3.Connection, client: Any, symbol: str, ccxt_
     return added
 
 
+FLOW_STEP_MS = 5 * 60_000  # Binance's 5m futures statistics
+FLOW_KINDS = ("taker", "top_account", "top_position", "global_account")
+FLOW_FIRST_DAYS = 2  # history fetched on the first sync (Binance keeps 30 days)
+FLOW_PAGE = 500
+
+
+def sync_market_flow(conn: sqlite3.Connection, client: Any, symbol: str, ccxt_symbol: str, now: int) -> int:
+    """The venue's 5m futures statistics recorded on each trade (table market_flow): the taker buy/sell volume ratio
+    and the top-trader and global long/short ratios. Venues without them return 0."""
+    if not hasattr(client, "fetch_market_flow"):
+        return 0
+    added = 0
+    for kind in FLOW_KINDS:
+        newest = conn.execute("SELECT max(time) FROM market_flow WHERE symbol = ? AND kind = ?", (symbol, kind)).fetchone()[0]
+        since = newest + FLOW_STEP_MS if newest is not None else now - FLOW_FIRST_DAYS * 86_400_000
+        while since <= now:
+            until = min(now, since + (FLOW_PAGE - 1) * FLOW_STEP_MS)
+            rows = [(t, v) for t, v in client.fetch_market_flow(ccxt_symbol, kind, since, until, FLOW_PAGE) if since <= t <= until]
+            if rows:
+                with conn:
+                    conn.executemany("INSERT OR REPLACE INTO market_flow (symbol, kind, time, value) VALUES (?, ?, ?, ?)",
+                                     [(symbol, kind, t, v) for t, v in rows])
+                added += len(rows)
+            if until >= now:
+                break
+            since = until + FLOW_STEP_MS
+    return added
+
+
 def sync_market_info(conn: sqlite3.Connection, client: Any, symbols: dict[str, str]) -> None:
     """Tick size, order step, minimum order and contract size for every agent symbol (agent name -> market).
     Step and minimum are in the market's order unit: contracts on contract markets, coins otherwise;

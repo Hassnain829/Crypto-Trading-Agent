@@ -1,0 +1,5 @@
+{
+  "summary": "No new closed baseline trades since the 11-06 run (pack 06:36 UTC 11-06 vs 07:01 UTC 11-07): baseline still 16 forward trades, 56% won, +0.350R a trade, +5.6R, PF 1.76, max DD 3.2R, 0 open shadow trades. By coin SOL 9 trades -0.187R, XRP 5 +0.830R, ETH 2 +1.567R; by side long 7 +0.211R, short 9 +0.458R; 00-04 UTC 5 trades -0.500R. Only change: min_stop_pct skipped 44 setups at -0.541R each (42 at -0.512R before), so the 1.5% minimum is still right; btc_against 3 at -0.660R. Running experiments unchanged and all taking trades (no_dip 19 +0.407R, no_btc_skip 19 +0.190R, short_strong_sell 10 +0.114R, news_filters equal to the baseline); none broken, none decided. No proposals, on purpose: with no new data, the reasoning of 11-06 stands (trigger.long = strong_buy rests on a 7-vs-9-trade split, trigger_strong collapsed in the recent half, short_strong_sell trails forward), and every other allowed rule is settled by earlier lessons.",
+  "proposals": [],
+  "lessons": []
+}

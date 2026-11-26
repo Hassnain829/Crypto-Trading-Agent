@@ -39,6 +39,8 @@ tradingview:
   draw_trades: true              # draw paper trades (entry, stop, target, result) on the AGENT charts
   restart_above_mb: 4000         # restart TradingView after a cycle when it uses more memory (it grows over days); null = never
   restart_min_gap_hours: 6
+  stuck_restart_cycles: 2        # 2026-11-21: port up but AGENT tabs missing and no chart ready this many cycles in a row: end TradingView and start it again; 0 = never
+  stuck_restart_gap_min: 30      # at most once per this many minutes
   timezone: system               # time axis of the AGENT charts and dashboard times: system (this PC's) or e.g. Asia/Karachi
   layouts:                       # saved layout name -> layout id (from the chart URL)
     AGENT-XRP: "K7xX5RYP"
@@ -97,9 +99,23 @@ research:                        # daily Claude research run (Phase 5)
   enabled: true                  # the agent runs `claude -p /research` once a day (Pro login on this computer)
   daily_time_utc: "06:00"
 
+brain:                           # the pattern brain (2026-11-13): the agent's own chart reading and setup library; it never trades
+  enabled: true                  # the agent starts `tradeagent brain step` after each cycle, at idle priority
+  db: data/brain.db              # its own database; the journal is only read
+  coins: null                    # null = the demo's coins
+
+flow:                            # the market-flow recorder (2026-11-18): liquidations, large trades, order book; recorded only
+  enabled: true                  # the agent keeps `tradeagent flow run` running (below-normal priority)
+  db: data/streams.db            # its own database; the journal is only read
+  coins: null                    # null = the demo's coins (BTC's trades and liquidations are always recorded too)
+  book_every_s: 60               # the Binance order book (REST, 1000 levels)
+  coinalyze_every_min: 60        # Coinalyze's 1-minute liquidation history (COINALYZE_API_KEY in .env)
+  stop_after_min: 15             # the recorder exits when the agent's heartbeat is older
+
 alerts:                          # phone messages through the ntfy app (topic in .env: NTFY_TOPIC)
   enabled: true
   trades: true                   # a message for every demo trade opened, skipped and closed
+  signal_card: true              # 2026-11-18: opened and skipped trades carry the signal card (past odds)
   failed_cycles: 3               # alert after this many cycles in a row with failed TradingView reads
   clock_offset_ms: 1000          # alert when this computer's clock is off the exchange by more
   stale_minutes: 15              # the dashboard alerts when the agent has not finished a cycle this long

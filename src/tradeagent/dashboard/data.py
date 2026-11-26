@@ -538,6 +538,13 @@ class Store:
                 "candles": candles, "candle_tf": tf, "variant": t["variant_id"],
                 "params": json.loads(self.one("SELECT params_json FROM variants WHERE id = ?", (t["variant_id"],)) or "{}")}
 
+    def signal_record(self) -> dict[str, Any]:
+        """The signal card's statistics (setups/card.py) for the Performance page: every group over 4 years and since
+        1 Aug; rebuilt at most once an hour."""
+        from tradeagent.setups.card import Cards
+
+        return self.cached("signal_record", 3600, lambda: Cards(self.defaults).record(self.conn, self.baseline_id))
+
     def choices(self) -> dict[str, list[str]]:
         return {"coins": list(self.settings.exchange.symbols), "timeframes": list(self.settings.timeframes.trade),
                 "variants": [r[0] for r in self.q("SELECT id FROM variants WHERE role != 'retired'"
@@ -643,3 +650,89 @@ class Store:
     def resources_history(self) -> list[tuple[int, dict[str, Any]]]:
         return [(r["ts"], json.loads(r["data_json"])) for r in self.q(
             "SELECT ts, data_json FROM events WHERE source = 'resources' AND ts >= ? ORDER BY ts", (now_ms() - 7 * DAY,))]
+
+    # ---- the pattern brain (its own database, data/brain.db; read only) -------------------------------------------------
+    def _brain_conn(self) -> sqlite3.Connection | None:
+        from tradeagent.brain import store as brain_store
+
+        conn = brain_store.read_only(self.settings.resolve(self.settings.brain.db))
+        if conn is not None:
+            conn.row_factory = sqlite3.Row
+        return conn
+
+    def brain_overview(self) -> dict[str, Any] | None:
+        def build() -> dict[str, Any] | None:
+            conn = self._brain_conn()
+            if conn is None:
+                return None
+            try:
+                state = {r["key"]: json.loads(r["value"]) for r in conn.execute("SELECT key, value FROM state")}
+                counts = {(r["source"], r["status"]): r["n"] for r in conn.execute(
+                    "SELECT source, status, count(*) AS n FROM events GROUP BY source, status")}
+                cats = {r["category"]: r["n"] for r in conn.execute(
+                    "SELECT category, count(*) AS n FROM scores GROUP BY category")}
+                return {"state": state, "counts": counts, "categories": cats, "setups": sum(cats.values())}
+            finally:
+                conn.close()
+        return self.cached("brain_overview", 30, build)
+
+    def brain_notes(self) -> dict[str, dict[str, dict[str, Any]]]:
+        def build() -> dict[str, dict[str, dict[str, Any]]]:
+            conn = self._brain_conn()
+            if conn is None:
+                return {}
+            try:
+                out: dict[str, dict[str, dict[str, Any]]] = {}
+                for r in conn.execute("SELECT symbol, tf, candle, lines FROM notes"):
+                    out.setdefault(r["symbol"], {})[r["tf"]] = {"candle": r["candle"], "lines": json.loads(r["lines"])}
+                return out
+            finally:
+                conn.close()
+        return self.cached("brain_notes", 30, build)
+
+    def brain_events(self, hours: int = 48, coin: str | None = None, tf: str | None = None) -> list[dict[str, Any]]:
+        def build() -> list[dict[str, Any]]:
+            conn = self._brain_conn()
+            if conn is None:
+                return []
+            try:
+                sql = ("SELECT id, symbol, tf, trigger, side, candle, places, kind, status, price, stop, risk_pct, r,"
+                       " exit_reason FROM events WHERE source = 'forward' AND candle >= ?")
+                params: list[Any] = [now_ms() - hours * 3_600_000]
+                if coin:
+                    sql += " AND symbol = ?"
+                    params.append(coin)
+                if tf:
+                    sql += " AND tf = ?"
+                    params.append(tf)
+                return [dict(r) for r in conn.execute(sql + " ORDER BY candle DESC, id DESC LIMIT 500", params)]
+            finally:
+                conn.close()
+        return self.cached(f"brain_events:{hours}:{coin}:{tf}", 30, build)
+
+    def brain_scores(self, pair: str | None, category: str | None, side: int | None, min_n: int, search: str,
+                     order: str, limit: int = 300) -> list[dict[str, Any]]:
+        def build() -> list[dict[str, Any]]:
+            conn = self._brain_conn()
+            if conn is None:
+                return []
+            try:
+                sql, params = "SELECT * FROM scores WHERE n_all >= ?", [min_n]
+                if pair:
+                    sql += " AND pair = ?"
+                    params.append(pair)
+                if category:
+                    sql += " AND category = ?"
+                    params.append(category)
+                if side:
+                    sql += " AND side = ?"
+                    params.append(side)
+                if search:
+                    sql += " AND (trigger LIKE ? OR setup LIKE ?)"
+                    params += [f"%{search}%", f"%{search}%"]
+                key = {"last12": "coalesce(r_l12, -9) DESC", "forward": "n_fwd > 0 DESC, coalesce(r_fwd, -9) DESC",
+                       "all": "r_all DESC", "h2": "r_h2 DESC"}.get(order, "coalesce(r_l12, -9) DESC")
+                return [dict(r) for r in conn.execute(f"{sql} ORDER BY {key} LIMIT ?", (*params, limit))]
+            finally:
+                conn.close()
+        return self.cached(f"brain_scores:{pair}:{category}:{side}:{min_n}:{search}:{order}", 60, build)

@@ -74,6 +74,15 @@ def get_venue(venue_id: str) -> Venue:
         raise ValueError(f"unknown venue {venue_id!r}; known: {', '.join(VENUES)}") from None
 
 
+# Binance USD-M futures statistics recorded on each trade (MarketData.fetch_market_flow): ccxt's method, value field.
+FLOW_ENDPOINTS = {
+    "taker": ("fapidata_get_takerlongshortratio", "buySellRatio"),
+    "top_account": ("fapidata_get_toplongshortaccountratio", "longShortRatio"),
+    "top_position": ("fapidata_get_toplongshortpositionratio", "longShortRatio"),
+    "global_account": ("fapidata_get_globallongshortaccountratio", "longShortRatio"),
+}
+
+
 class MarketData:
     """Public market data of one venue through ccxt. Methods take the market as written in settings.yaml
     (a ccxt symbol such as XRP/USDT:USDT or the exchange's own id such as XPP-20DEC30-CDE)."""
@@ -115,6 +124,17 @@ class MarketData:
     def fetch_open_interest_history(self, ref: str, since: int | None = None, limit: int = 500) -> list[dict[str, Any]]:
         """15m open interest snapshots: [{timestamp, openInterestAmount, openInterestValue}, ...]."""
         return self.exchange.fetch_open_interest_history(self.symbol(ref), "15m", since=since, limit=limit)
+
+    def fetch_market_flow(self, ref: str, kind: str, since: int, until: int, limit: int = 500) -> list[tuple[int, float]]:
+        """Binance USD-M 5m futures statistics from `since` to `until`: [(time, value), ...]; [] on other venues.
+        kind: taker (the buy/sell volume ratio of the 5m period starting at time), top_account, top_position or
+        global_account (long/short ratios, snapshots at time). Binance keeps the last 30 days."""
+        if self.venue.id != "binance-usdm":
+            return []
+        method, field = FLOW_ENDPOINTS[kind]
+        rows = getattr(self.exchange, method)({"symbol": self.market(ref)["id"], "period": "5m", "startTime": since,
+                                               "endTime": until, "limit": limit})
+        return [(int(r["timestamp"]), float(r[field])) for r in rows if r.get(field) not in (None, "")]
 
     def fetch_price(self, ref: str) -> float | None:
         """The last traded price now (for status messages; trades always use closed candles)."""

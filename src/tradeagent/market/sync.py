@@ -7,8 +7,8 @@ import sqlite3
 from typing import Any
 
 from tradeagent.config import Settings
-from tradeagent.market.candles import (ensure_venue, repair_gaps, sync_candles, sync_funding, sync_market_info,
-                                      sync_open_interest)
+from tradeagent.market.candles import (ensure_venue, repair_gaps, sync_candles, sync_funding, sync_market_flow,
+                                      sync_market_info, sync_open_interest)
 from tradeagent.market.fear_greed import sync_fear_greed
 
 log = logging.getLogger("tradeagent.market")
@@ -34,6 +34,10 @@ def sync_all(settings: Settings, conn: sqlite3.Connection, client: Any, now: int
             counts[f"{symbol} oi"] = sync_open_interest(conn, client, symbol, market, now)
         except Exception as exc:
             log.warning("open interest of %s not synced: %s", symbol, " ".join(str(exc).split())[:200])
+        try:  # records for a forward check only: a failure must not stop the candles
+            counts[f"{symbol} flow"] = sync_market_flow(conn, client, symbol, market, now)
+        except Exception as exc:
+            log.warning("market flow of %s not synced: %s", symbol, " ".join(str(exc).split())[:200])
     if settings.venue == "binance-usdm":  # reference markets (BTC) as 5m candles, for the BTC-shock filter
         for symbol, market in settings.market_data.reference_markets.items():
             if symbol in settings.markets():

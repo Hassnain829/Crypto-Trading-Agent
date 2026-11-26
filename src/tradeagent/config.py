@@ -80,6 +80,11 @@ class TradingViewConfig(_Section):
     # agent restarts it right after a cycle, at most once per restart_min_gap_hours. None = never.
     restart_above_mb: int | None = Field(default=4000, ge=1500)
     restart_min_gap_hours: float = Field(default=6.0, ge=1)
+    # A TradingView whose debug port answers while the AGENT tabs are missing and no chart is ready (after a restart
+    # it came up without any window: 2026-11-02 and 11-21) is ended and started again right after a cycle, once this
+    # many cycles in a row were like that, at most once per stuck_restart_gap_min. 0 = never.
+    stuck_restart_cycles: int = Field(default=2, ge=0, le=100)
+    stuck_restart_gap_min: float = Field(default=30.0, ge=5)
     # Time zone of the AGENT charts' time axis and of the dashboard's times: "system" (this computer's) or an
     # IANA name such as "Asia/Karachi". Display only: stored times are UTC and candles do not change.
     timezone: str = "system"
@@ -235,11 +240,34 @@ class LearningConfig(_Section):
     long_backtest_coins: list[str] | None = Field(default_factory=lambda: ["XRP", "SOL", "ETH", "BTC"])
 
 
+class BrainConfig(_Section):
+    """The pattern brain (brain/): its own chart reading, a setup library recorded as paper trades, and a scoreboard.
+    It reads the agent's Binance candles and never trades (research/notes/2026-11-13-pattern-brain-design.md)."""
+
+    enabled: bool = True  # the agent starts `tradeagent brain step` after each cycle, at idle priority
+    db: str = "data/brain.db"  # its own database; the journal is only read
+    coins: list[str] | None = None  # None = the demo's coins
+
+
+class FlowConfig(_Section):
+    """The market-flow recorder (flow/): Binance liquidations, large trades and the order book, and Coinalyze's
+    liquidation history (COINALYZE_API_KEY in .env), in their own database. Every trade's context records a summary
+    for a forward check; no decision uses it (the user, 2026-11-18; research/notes/2026-11-18-new-data-plan.md)."""
+
+    enabled: bool = True  # the agent keeps `tradeagent flow run` running (below-normal priority)
+    db: str = "data/streams.db"  # its own database; the journal is only read
+    coins: list[str] | None = None  # None = the demo's coins; BTC's trades and liquidations are always recorded too
+    book_every_s: int = Field(default=60, ge=15, le=3600)  # the order book (REST, weight 20 a coin)
+    coinalyze_every_min: int = Field(default=60, ge=5, le=1440)
+    stop_after_min: float = Field(default=15, ge=5)  # the recorder exits when the agent's heartbeat is older
+
+
 class AlertsConfig(_Section):
     """Messages to the user's phone through the ntfy app (alerts.py). They need NTFY_TOPIC in .env."""
 
     enabled: bool = True
     trades: bool = True  # a message for every demo trade opened and closed
+    signal_card: bool = True  # an opened or skipped demo trade's message carries its signal card (setups/card.py)
     failed_cycles: int = Field(default=3, ge=1, le=100)  # alert after this many cycles in a row with failed reads
     clock_offset_ms: int = Field(default=1000, ge=100)  # alert when this computer's clock is off by more
     stale_minutes: float = Field(default=15, ge=6)  # the dashboard alerts when the agent's last cycle is older
@@ -271,6 +299,7 @@ class Secrets(BaseModel):
     ntfy_topic: SecretStr | None = None  # alerts.py: the phone app subscribes to this topic (works like a password)
     ntfy_server: SecretStr | None = None  # default https://ntfy.sh
     healthcheck_url: SecretStr | None = None  # pinged after every cycle (an outside dead-man switch)
+    coinalyze_api_key: SecretStr | None = None  # flow/recorder.py: Coinalyze's liquidation history (a free key)
 
     @property
     def has_binance_keys(self) -> bool:
@@ -292,6 +321,8 @@ class Settings(_Section):
     quality: QualityConfig = Field(default_factory=QualityConfig)
     research: ResearchConfig = Field(default_factory=ResearchConfig)
     learning: LearningConfig = Field(default_factory=LearningConfig)
+    brain: BrainConfig = Field(default_factory=BrainConfig)
+    flow: FlowConfig = Field(default_factory=FlowConfig)
     alerts: AlertsConfig = Field(default_factory=AlertsConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     journal: JournalConfig = Field(default_factory=JournalConfig)

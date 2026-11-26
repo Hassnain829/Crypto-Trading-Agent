@@ -3,7 +3,8 @@
 The dashboard shows everything, but only when someone looks. These messages arrive when it matters:
 - problems: failing TradingView reads, a drifting clock, an agent that stopped (sent by the dashboard),
   each sent once, repeated at most every `alerts.repeat_hours`, with a message when it is solved;
-- notices: a new signal version, a TradingView restart or update, and (with `alerts.trades`) every demo trade;
+- notices: a new signal version, a TradingView restart or update, and (with `alerts.trades`) every demo trade, an
+  opened or skipped one with its signal card (setups/card.py; `alerts.signal_card`);
 - a ping to HEALTHCHECK_URL after every cycle (optional, for example healthchecks.io), which alerts the user
   from outside when the whole VPS is down and nothing here can send anything.
 
@@ -98,11 +99,26 @@ def _price(value: float | None) -> str:
     return f"{value:.6g}" if value is not None else "-"
 
 
-def trade_messages(conn: Any, since_ms: int) -> tuple[list[str], int]:
-    """Messages for the demo account's decisions written after `since_ms`: opened, skipped and closed positions.
-    Returns the messages and the newest write time seen (the next `since_ms`)."""
+def _card(t: Any) -> str:
+    """The signal card recorded with the trade (setups/card.py), as text after a blank line; empty without one."""
+    import json
+
+    from tradeagent.setups.card import card_text
+
+    try:
+        card = json.loads(t["trade_context"] or "{}").get("card")
+    except (TypeError, ValueError):
+        return ""
+    return f"\n\n{card_text(card)}" if card else ""
+
+
+def trade_messages(conn: Any, since_ms: int, cards: bool = True) -> tuple[list[str], int]:
+    """Messages for the demo account's decisions written after `since_ms`: opened, skipped and closed positions; with
+    `cards`, an opened or skipped signal carries its signal card. Returns the messages and the newest write time seen
+    (the next `since_ms`)."""
     rows = conn.execute(
-        "SELECT a.*, t.target FROM account_trades a LEFT JOIN trades t ON t.id = a.trade_id"
+        "SELECT a.*, t.target, t.context_json AS trade_context FROM account_trades a"
+        " LEFT JOIN trades t ON t.id = a.trade_id"
         " WHERE a.account = 'paper' AND a.updated_at > ? ORDER BY a.updated_at, a.id", (since_ms,)
     ).fetchall()
     messages, newest = [], since_ms
@@ -110,14 +126,15 @@ def trade_messages(conn: Any, since_ms: int) -> tuple[list[str], int]:
         newest = max(newest, t["updated_at"])
         name = f"{t['symbol']} {t['timeframe']} {t['side']}"
         if t["status"] == "rejected":
-            messages.append(f"Demo skipped {name}: {t['reject_reason']}")
+            messages.append(f"Demo skipped {name}: {t['reject_reason']}" + (_card(t) if cards else ""))
             continue
         if t["created_at"] > since_ms:
             distance = abs(t["entry_fill"] - t["stop"]) / t["entry_fill"] * 100
             share = t["risk_usd"] / t["balance_before"] * 100 if t["balance_before"] else 0.0
             notes = f" ({t['notes']})" if t["notes"] else ""
             messages.append(f"Demo opened {name}\nEntry {_price(t['entry_fill'])}, SL {_price(t['stop'])} ({distance:.2f}% away), "
-                            f"TP {_price(t['target'])}\nRisk {t['risk_usd']:.2f} USDT = {share:.1f}% of the balance{notes}")
+                            f"TP {_price(t['target'])}\nRisk {t['risk_usd']:.2f} USDT = {share:.1f}% of the balance{notes}"
+                            + (_card(t) if cards else ""))
         if t["status"] == "closed":
             messages.append(f"Demo closed {name}: {t['exit_reason']}, {t['r_net']:+.2f}R, {t['pnl_usd']:+.2f} USDT. "
                             f"Balance {t['balance_after']:.2f} USDT")
