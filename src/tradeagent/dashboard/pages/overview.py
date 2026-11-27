@@ -1,80 +1,86 @@
-"""Overview: what the agent is doing right now."""
+"""Home: what the agent is doing now. The money, every open trade (demo account and Binance) with its stop-loss,
+take-profit and profit or loss, the agent and the kill switch, and the latest trades and warnings."""
 
 from __future__ import annotations
 
 from nicegui import ui
 
 from tradeagent.dashboard.data import Store, now_ms
+from tradeagent.dashboard.pages.live import open_rows
 from tradeagent.dashboard.theme import STATUS
 from tradeagent.dashboard.widgets import (ChartOrEmpty, Section, Tile, ago, card, column, empty, kpi_grid, line_options,
-                                          local_time, money, palette, pct, rr, set_rows, set_series, signed_slot,
-                                          status_pill, tz_label, when)
+                                          local_time, money, pct, rr, set_rows, set_series, signed_slot, status_pill,
+                                          tz_label, when)
 
-FEED_COLORS = {"win": "profit", "loss": "loss", "warning": "", "error": "loss", "open": "", "setting": ""}
+FEED_COLORS = {"win": "profit", "loss": "loss", "warning": "", "error": "loss", "open": ""}
+ENV_NAME = {"demo": "Binance Demo", "live": "Binance Live"}
 
 
 def build(store: Store) -> None:
-    with ui.row().classes("w-full items-end justify-between"):
-        with ui.column().classes("gap-1"):
-            ui.label("Overview").classes("page-title")
-            ui.label("The demo account trades every baseline signal with 2% risk; the shadow book tests every rule "
-                      "variant on the same signals. Nothing here uses real money yet.").classes("page-intro")
+    with ui.column().classes("gap-1"):
+        ui.label("Home").classes("page-title")
+        ui.label("The demo account trades every signal of the strategy; Binance trades them too when you switch it on "
+                 "(Live page). Every open trade is below with its stop-loss, take-profit and profit now.").classes(
+            "page-intro")
 
     with kpi_grid():
-        t_balance = Tile("Demo balance", "Realized balance of the demo account. Equity adds open positions at the last price.")
-        t_today = Tile("Today (UTC)", "Closed and open trades since 00:00 UTC.")
-        t_open = Tile("Open positions")
-        t_edge = Tile("Strategy edge", "Average net R per trade of the baseline's shadow trades since the forward test started "
-                      "(every signal, after fees, slippage and funding).")
-        t_ready = Tile("Go-live readiness", "Checks of the go-live gate that are met. Live trading always needs your approval.")
+        t_balance = Tile("Demo account", "Realized balance of the simulated demo account; equity adds the open trades.")
+        t_today = Tile("Today (UTC)", "The demo account's closed and open trades since 00:00 UTC.")
+        t_open = Tile("Open trades", "On the demo account and on Binance.")
+        t_binance = Tile("Binance", "Where the agent trades on Binance (switch it on the Live page) and that wallet.")
+        t_edge = Tile("Strategy edge", "Average net R per trade of the strategy's shadow trades since the forward test "
+                      "started (every signal, after fees, slippage and funding).")
 
     with ui.row().classes("w-full gap-4 items-stretch"):
-        with card("Demo equity", "Balance after each closed trade", classes="flex-[2] min-w-[420px]"):
-            eq = ChartOrEmpty(line_options([{"name": "Balance", "data": []}], "USDT", area=True), "290px",
+        with card("Demo account balance", "After each closed trade", classes="flex-[2] min-w-[420px]"):
+            eq = ChartOrEmpty(line_options([{"name": "Balance", "data": []}], "USDT", area=True), "460px",
                               "The curve starts with the first closed demo trade.")
-        with card("Agent", "Reads TradingView, runs the shadow book and the demo account. The dashboard keeps it "
-                  "running and restarts it after a crash.", classes="flex-1 min-w-[300px]"):
-            agent_box = Section(ui.column().classes("w-full gap-2"))
-            with ui.row().classes("gap-2"):
-                start_btn = ui.button("Start", icon="play_arrow", on_click=lambda: agent_action("start")).props("outline dense")
-                stop_btn = ui.button("Stop", icon="stop", on_click=lambda: agent_action("stop")).props("outline dense")
-                restart_btn = ui.button("Restart", icon="restart_alt", on_click=lambda: agent_action("restart")).props(
-                    "outline dense")
-
-    with ui.row().classes("w-full gap-4 items-stretch"):
-        with card("Open positions", "Demo account, valued at the last 1m close (exit costs included)",
-                  classes="flex-[2] min-w-[420px]"):
-            positions = ui.table(rows=[], row_key="id", columns=[
-                column("coin", "Coin"), column("tf", "TF"), column("side", "Side"), column("since", f"Since ({tz_label()})"),
-                column("entry", "Entry", "right"), column("stop", "Stop", "right"), column("target", "Target", "right"),
-                column("last", "Last", "right"), column("pnl", "Open PnL $", "right"), column("r", "Open R", "right"),
-            ]).classes("w-full").props("flat dense")
-            signed_slot(positions, "pnl")
-            signed_slot(positions, "r", "R")
-            no_positions = Section()
-        with ui.column().classes("flex-1 min-w-[300px] gap-4"):
-            with card("Today"):
-                today_box = Section(ui.grid(columns=2).classes("w-full gap-3"))
-            with card("Kill switch", "Stops the demo account (and live trading later). The shadow book keeps learning."):
+        with ui.column().classes("flex-1 min-w-[320px] gap-4"):
+            with card("Agent", classes="w-full"):
+                agent_box = Section(ui.column().classes("w-full gap-0"))
+                with ui.row().classes("gap-2"):
+                    start_btn = ui.button("Start", icon="play_arrow", on_click=lambda: agent_action("start")).props(
+                        "outline dense no-caps")
+                    stop_btn = ui.button("Stop", icon="stop", on_click=lambda: agent_action("stop")).props(
+                        "outline dense no-caps")
+                    restart_btn = ui.button("Restart", icon="restart_alt", on_click=lambda: agent_action("restart")).props(
+                        "outline dense no-caps")
+            with card("Kill switch", "Stops new trades on the demo account and on Binance; Close all also closes every "
+                      "open trade. Learning goes on.", classes="w-full"):
                 kill_box = Section(ui.column().classes("w-full gap-2"))
 
-    with ui.row().classes("w-full gap-4 items-stretch"):
-        with card("Activity", "Demo trades, warnings and setting changes", classes="flex-[2] min-w-[420px]"):
-            feed_box = Section(ui.column().classes("w-full gap-0"))
-        with card("Data feeds", f"Last TradingView read per chart and the last {store.settings.venue} candle",
-                  classes="flex-1 min-w-[300px]"):
-            health_box = Section(ui.column().classes("w-full gap-1"))
+    with card("Open trades", "Every open trade with its stop-loss and take-profit. Now = the last price; P/L = the profit "
+              "or loss at that price (exit costs included on the demo account). ✓ = the order sits on Binance.",
+              classes="w-full"):
+        positions = ui.table(rows=[], row_key="id", columns=[
+            column("account", "Account"), column("coin", "Coin"), column("tf", "TF"), column("side", "Side"),
+            column("opened", f"Opened ({tz_label()})"), column("entry", "Entry", "right"),
+            column("stop", "Stop-loss", "right"), column("target", "Take-profit", "right"), column("now", "Now", "right"),
+            column("pnl", "P/L $", "right"), column("r", "R", "right"),
+        ]).classes("w-full").props("flat dense")
+        signed_slot(positions, "pnl")
+        signed_slot(positions, "r", "R")
+        positions.add_slot("body-cell-account", f"""
+            <q-td :props="props">
+              <span class="pill" :style="props.value === 'Binance Live' ? 'color:{STATUS['critical']}' :
+                (props.value === 'Binance Demo' ? 'color:{STATUS['warning']}' : '')">{{{{ props.value }}}}</span>
+            </q-td>""")
+        no_positions = Section()
+
+    with card("Recent activity", "Trades opened and closed, and the agent's warnings", classes="w-full"):
+        feed_box = Section(ui.column().classes("w-full gap-0"))
 
     def confirm_kill(mode: str) -> None:
-        texts = {"off": "Resume trading: the demo account takes new signals again.",
-                 "pause": "Pause: no new demo entries. Open positions keep running to their stop or target.",
-                 "close_all": "Close all: every open demo position is closed at the last price in the next cycle, "
-                              "then new entries stay paused."}
+        texts = {"off": "Resume trading: the demo account and Binance (when switched on) take new signals again.",
+                 "pause": "Pause: no new trades. Open trades keep running to their stop-loss or take-profit.",
+                 "close_all": "Close all: every open demo trade is closed at the last price in the next cycle, every "
+                              "Binance trade is closed at market within seconds and its orders cancelled, then new "
+                              "trades stay paused."}
         with ui.dialog() as dialog, ui.card().classes("card gap-3 min-w-[380px]"):
             ui.label("Kill switch").classes("card-title")
-            ui.label(texts[mode])
+            ui.label(texts[mode]).classes("text-sm")
             with ui.row().classes("w-full justify-end gap-2"):
-                ui.button("Cancel", on_click=dialog.close).props("flat")
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
 
                 def go() -> None:
                     store.set_kill_switch(mode)
@@ -84,7 +90,8 @@ def build(store: Store) -> None:
                         if store.supervisor.start_agent() == "started":
                             ui.notify("Agent starting; TradingView opens in debug mode if needed", type="info")
                     refresh()
-                ui.button("Confirm", on_click=go).props("unelevated color=negative" if mode == "close_all" else "unelevated")
+                ui.button("Confirm", on_click=go).props(
+                    "unelevated no-caps color=negative" if mode == "close_all" else "unelevated no-caps")
         dialog.open()
 
     def agent_action(action: str) -> None:
@@ -98,21 +105,22 @@ def build(store: Store) -> None:
                       else "Agent starting; TradingView opens in debug mode if needed", type="positive")
             refresh()
             return
-        texts = {"stop": "Stop the agent: no TradingView reads, no demo trades and no learning until you press Start. "
+        texts = {"stop": "Stop the agent: no TradingView reads, no trades and no learning until you press Start. "
                          "It stays stopped after a dashboard restart. It finishes the current step first (a few seconds).",
                  "restart": "Restart the agent: it finishes the current step, stops, and starts again within a minute."}
         with ui.dialog() as dialog, ui.card().classes("card gap-3 min-w-[380px]"):
             ui.label(f"{action.title()} the agent").classes("card-title")
-            ui.label(texts[action])
+            ui.label(texts[action]).classes("text-sm")
             with ui.row().classes("w-full justify-end gap-2"):
-                ui.button("Cancel", on_click=dialog.close).props("flat")
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
 
                 def go() -> None:
                     sup.stop_agent() if action == "stop" else sup.restart_agent()
                     dialog.close()
                     ui.notify("Stop requested" if action == "stop" else "Restart requested", type="positive")
                     refresh()
-                ui.button("Confirm", on_click=go).props("unelevated color=negative" if action == "stop" else "unelevated")
+                ui.button("Confirm", on_click=go).props(
+                    "unelevated no-caps color=negative" if action == "stop" else "unelevated no-caps")
         dialog.open()
 
     def refresh() -> None:
@@ -120,31 +128,44 @@ def build(store: Store) -> None:
         gate = store.gate()
         status = store.agent_status()
         health = store.health()
-        today = store.today()
-        p = palette()
+        live = store.live()
+        mode = live["mode"]
 
-        t_balance.set(money(paper["balance"]), f"equity {money(paper['equity'])}")
+        t_balance.set(money(paper["balance"]), f"equity {money(paper['equity'])} · "
+                      f"{pct(paper['return_pct'] / 100, 1, sign=True)} since the start")
         t_today.set(money(paper["today_pnl"], sign=True), pct(paper["today_pct"] / 100, 2, sign=True),
                     "profit" if paper["today_pnl"] > 0 else "loss" if paper["today_pnl"] < 0 else "")
-        t_open.set(str(len(paper["positions"])), f"{paper['closed']} closed since the forward start")
+        live_rows = {env: open_rows(live["envs"][env]) for env in ENV_NAME}
+        counts = [f"{len(paper['positions'])} demo account"] + [f"{len(rows)} {ENV_NAME[env]}"
+                                                                 for env, rows in live_rows.items() if rows]
+        t_open.set(str(len(paper["positions"]) + sum(len(rows) for rows in live_rows.values())), " · ".join(counts))
+        if mode in ENV_NAME:
+            state = live["envs"][mode]["state"]
+            t_binance.set(money(state["wallet"]) if state["wallet"] is not None else "–",
+                          f"{ENV_NAME[mode]} is trading" + (" · real money" if mode == "live" else " · fake money"))
+        else:
+            t_binance.set("Off", "switch it on the Live page")
         exp = gate["strategy_expectancy_r"]
         t_edge.set(rr(exp), f"{gate['strategy_trades']} shadow trades · win {pct(gate['strategy_win_rate'])}",
                    "profit" if exp and exp > 0 else "loss" if exp and exp < 0 else "")
-        met = sum(1 for c in gate["gate"] if c["ok"])
-        t_ready.set(f"{met} / {len(gate['gate'])}", f"day {gate['days_running']:.1f} of {store.settings.goal.min_days}")
 
         curve = store.equity_curve()
         set_series(eq.chart, [[t, round(v, 2)] for t, v in curve])  # only a new closed trade redraws the chart
         eq.show(len(curve) > 1)
 
-        set_rows(positions, [{"id": x["id"], "coin": x["symbol"], "tf": x["timeframe"], "side": x["side"],
-                              "since": when(x["entry_time"]), "entry": f"{x['entry_fill']:g}", "stop": f"{x['stop']:g}",
-                              "target": "", "last": f"{x['last_price']:g}" if x["last_price"] else "–",
-                              "pnl": round(x["unrealized_usd"], 2), "r": round(x["unrealized_r"], 2)}
-                             for x in paper["positions"]])
-        positions.set_visibility(bool(paper["positions"]))
-        no_positions.show(bool(paper["positions"]), lambda: None if paper["positions"] else empty(
-            "No open positions. New signals appear here as soon as the agent takes them.", "inbox"))
+        rows = [{"id": f"paper-{x['id']}", "account": "Demo account", "coin": x["symbol"], "tf": x["timeframe"],
+                 "side": x["side"].title(), "opened": when(x["entry_time"]), "entry": f"{x['entry_fill']:g}",
+                 "stop": f"{x['stop']:g}", "target": f"{x['target']:g}" if x.get("target") else "–",
+                 "now": f"{x['last_price']:g}" if x["last_price"] else "–",
+                 "pnl": round(x["unrealized_usd"], 2), "r": round(x["unrealized_r"], 2)} for x in paper["positions"]]
+        for env, items in live_rows.items():
+            rows += [{"id": f"{env}-{x['id']}", "account": ENV_NAME[env], "coin": x["coin"], "tf": x["tf"],
+                      "side": x["side"], "opened": x["opened"], "entry": x["entry"], "stop": x["stop"],
+                      "target": x["target"], "now": x["now"], "pnl": x["pnl"], "r": x["r"]} for x in items]
+        set_rows(positions, rows)
+        positions.set_visibility(bool(rows))
+        no_positions.show(bool(rows), lambda: None if rows else empty(
+            "No open trade. New signals appear here as soon as the agent takes them.", "inbox"))
 
         labels = {"running": ("good", "Running"), "starting": ("warning", "Starting"),
                   "stalled": ("serious", "No cycle for a while"), "stopped": ("critical", "Stopped")}
@@ -158,57 +179,49 @@ def build(store: Store) -> None:
             text = f"Starting: first read at {local_time(first_read).strftime('%H:%M')}"
         beat = status["heartbeat"] or {}
         offset = beat.get("clock_offset_ms")
-        rows = (("Last cycle", ago(status["last_cycle_age_s"])),
-                ("Snapshots in the last cycle", f"{beat.get('snapshots_ok', 0)}/{beat.get('snapshots', 0)} ok"
-                 if beat else "–"),
-                ("Read latency", f"{beat.get('max_latency_s', 0):.1f} s" if beat else "–"),
-                ("Running since", when(status["started_at"]) if status["state"] != "stopped" else "–"),
-                ("Strategy", f"{store.baseline_version()} ({store.baseline_id or '–'})"),
-                ("RAM / CPU", f"{health['machine']['ram_used_pct']:.0f}% / {health['machine']['cpu_pct']:.0f}%"),
-                ("PC clock vs exchange", "–" if offset is None else f"{-offset / 1000:+.1f} s (corrected)"))
+        late = [f"{c['symbol']} {c['timeframe']}" for c in health["charts"] if c["status"] != "good"]
+        fresh = len(health["charts"]) - len(late)
+        reads = f"{fresh}/{len(health['charts'])} up to date" + (f" · late: {', '.join(late[:3])}" if late else "")
+        rows_kv = (("Last cycle", ago(status["last_cycle_age_s"])),
+                   ("TradingView charts", reads),
+                   (f"{store.settings.venue} 1m candles", ago(health["binance"]["age_s"])),
+                   ("Strategy", f"{store.baseline_version()} ({store.baseline_id or '–'})"),
+                   ("Running since", when(status["started_at"]) if status["state"] != "stopped" else "–"),
+                   ("RAM / CPU", f"{health['machine']['ram_used_pct']:.0f}% / {health['machine']['cpu_pct']:.0f}%"))
         clock_off = offset is not None and abs(offset) > 1000
 
         def agent_view() -> None:
-            status_pill(st, text)
-            for k, v in rows:
-                with ui.row().classes("w-full justify-between"):
-                    ui.label(k).classes("text-2 text-sm")
-                    ui.label(v).classes("text-sm num")
+            with ui.row().classes("pb-2"):
+                status_pill(st, text)
+            for k, v in rows_kv:
+                with ui.element("div").classes("kv-row w-full"):
+                    ui.label(k).classes("text-2")
+                    ui.label(v).classes("num text-right")
             if clock_off:
-                ui.label("This computer's clock is off by more than a second. The agent corrects for it with "
-                         "exchange's server time; turning on Windows time sync keeps the logs exact.").classes("muted text-xs")
-        agent_box.show((st, text, rows, clock_off), agent_view)
+                ui.label(f"This computer's clock is {-offset / 1000:+.1f} s off; the agent corrects for it with the "
+                         "exchange's time.").classes("muted text-xs pt-1")
+        agent_box.show((st, text, rows_kv, clock_off), agent_view)
         running = status["state"] != "stopped"
         start_btn.set_enabled(not running)  # unchanged values send nothing
         stop_btn.set_enabled(running)
         restart_btn.set_enabled(running)
 
-        counts = (("Snapshots read", today["snapshots"]), ("Baseline signals", today["signals"]),
-                  ("Demo opened", today["paper_opened"]), ("Demo closed", today["paper_closed"]),
-                  ("Shadow trades opened", today["shadow_opened"]), ("Shadow trades closed", today["shadow_closed"]))
-
-        def today_view() -> None:
-            for label, value in counts:
-                with ui.column().classes("gap-0"):
-                    ui.label(label).classes("kv-key")
-                    ui.label(f"{value:,}").classes("text-lg font-semibold num")
-        today_box.show(counts, today_view)
-
         kill = store.kill_switch()
 
         def kill_view() -> None:  # rebuilt only when the switch changes, so a click on these buttons is never lost
-            names = {"off": ("good", "Trading"), "pause": ("warning", "Paused: no new entries"),
+            names = {"off": ("good", "Trading"), "pause": ("warning", "Paused: no new trades"),
                      "close_all": ("serious", "Closing everything")}
             status_pill(*names.get(kill, ("idle", kill)))
             with ui.row().classes("gap-2"):
                 ui.button("Resume", icon="play_arrow", on_click=lambda: confirm_kill("off")).props(
-                    "outline dense").set_enabled(kill != "off")
+                    "outline dense no-caps").set_enabled(kill != "off")
                 ui.button("Pause", icon="pause", on_click=lambda: confirm_kill("pause")).props(
-                    "outline dense").set_enabled(kill != "pause")
-                ui.button("Close all", icon="stop", on_click=lambda: confirm_kill("close_all")).props("outline dense color=negative")
+                    "outline dense no-caps").set_enabled(kill != "pause")
+                ui.button("Close all", icon="stop", on_click=lambda: confirm_kill("close_all")).props(
+                    "outline dense no-caps color=negative")
         kill_box.show(kill, kill_view)
 
-        items = store.feed()
+        items = store.feed(15)
 
         def feed_view() -> None:
             if not items:
@@ -220,22 +233,6 @@ def build(store: Store) -> None:
                     ui.label(when(item["ts"])).classes("muted text-xs num")
         feed_box.show(tuple((i["ts"], i["kind"], i["text"]) for i in items), feed_view)
 
-        charts = tuple((c["symbol"], c["timeframe"], c["status"], ago(c["age_s"])) for c in health["charts"])
-        candles_age = ago(health["binance"]["age_s"])
-
-        def health_view() -> None:
-            for symbol, timeframe, state, age in charts:
-                with ui.row().classes("w-full justify-between items-center"):
-                    with ui.row().classes("items-center gap-2"):
-                        ui.icon("circle", size="10px").style(
-                            f"color:{STATUS['good'] if state == 'good' else STATUS['warning'] if state == 'warning' else p['muted']}")
-                        ui.label(f"{symbol} {timeframe}").classes("text-sm")
-                    ui.label(age).classes("text-sm muted num")
-            ui.separator()
-            with ui.row().classes("w-full justify-between"):
-                ui.label(f"{store.settings.venue} 1m candles").classes("text-sm")
-                ui.label(candles_age).classes("text-sm muted num")
-        health_box.show((charts, candles_age), health_view)
-
     refresh()
     ui.timer(15.0, refresh)  # the agent writes once per 5-minute cycle; faster refreshes only load the VPS
+

@@ -373,4 +373,103 @@ CREATE TABLE IF NOT EXISTS market_flow (
 );
 """,
     ),
+    (
+        18,
+        "live trading",
+        """
+-- Phase 6 (approved by the user 2026-11-26; docs/phases/phase-6-live-trading.md). env: demo = Binance Demo Trading
+-- (fake money), live = Binance with real money; their records never mix. Times ms UTC; quantities in coins.
+CREATE TABLE IF NOT EXISTS live_trades (       -- one row per live decision on a baseline signal
+    id INTEGER PRIMARY KEY,
+    env TEXT NOT NULL,
+    variant_id TEXT NOT NULL,
+    params_hash TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    timeframe TEXT NOT NULL,
+    side TEXT NOT NULL,                    -- long | short
+    trigger_time INTEGER NOT NULL,
+    confirm_time INTEGER NOT NULL,         -- open time of the confirming candle (as in trades)
+    order_time INTEGER NOT NULL,           -- the confirming candle's close: the decision
+    entry_time INTEGER NOT NULL,           -- the minute the entry order works in (the dip entry)
+    status TEXT NOT NULL,                  -- entering | open | closed | not_filled | rejected | missed | error
+    reason TEXT,                           -- why rejected, missed or in error
+    quality TEXT,                          -- A | B (the risk tier)
+    entry_ref REAL,                        -- the limit price: the simulator's entry price
+    stop REAL,
+    target REAL,
+    qty_planned REAL,                      -- sized at the decision
+    qty REAL NOT NULL DEFAULT 0,           -- filled
+    remaining REAL NOT NULL DEFAULT 0,     -- still open
+    entry_fill REAL,                       -- average entry fill price
+    risk_usd REAL,                         -- what the filled quantity loses at the stop (planned)
+    notional REAL,
+    leverage REAL,
+    balance_before REAL,                   -- Binance wallet balance at the decision
+    exit_time INTEGER,
+    exit_reason TEXT,                      -- target | stop | timeout | kill switch | protective close | ...
+    exit_fill REAL,                        -- average exit fill price
+    pnl_usd REAL,                          -- net: after fees and funding
+    fees_usd REAL,
+    funding_usd REAL,                      -- positive = paid
+    r_net REAL,                            -- pnl_usd / risk_usd
+    balance_after REAL,
+    trade_id INTEGER,                      -- the shadow (exploration) trade of the same signal, once recorded
+    shadow_check TEXT,                     -- NULL until compared; 'ok', or what differed
+    notes TEXT,                            -- sizing notes
+    context_json TEXT NOT NULL DEFAULT '{}', -- the plan: filters, quality reasons, dip, sizing
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (env, variant_id, symbol, timeframe, side, confirm_time)
+);
+CREATE INDEX IF NOT EXISTS idx_live_trades_status ON live_trades (env, status);
+
+CREATE TABLE IF NOT EXISTS live_orders (       -- every order sent to Binance
+    id INTEGER PRIMARY KEY,
+    env TEXT NOT NULL,
+    live_trade_id INTEGER,                 -- NULL for the test orders of a check
+    role TEXT NOT NULL,                    -- entry | stop | target | exit | test
+    leg INTEGER,                           -- stop and target: the fill they protect (1 = the first fill of the entry)
+    client_id TEXT NOT NULL UNIQUE,        -- CAI-<D|L>-<trade id>-<role><n>: retries never double an order
+    exchange_id TEXT,                      -- Binance orderId (orders) or algoId (algo orders)
+    kind TEXT NOT NULL,                    -- order | algo
+    symbol TEXT NOT NULL,
+    side TEXT NOT NULL,                    -- buy | sell
+    type TEXT NOT NULL,                    -- LIMIT | MARKET | STOP_MARKET
+    qty REAL NOT NULL,
+    price REAL,
+    trigger_price REAL,
+    reduce_only INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,                  -- sending | new | partially_filled | filled | canceled | expired | rejected | triggered | unknown
+    filled_qty REAL NOT NULL DEFAULT 0,
+    avg_price REAL,
+    fee_usd REAL,
+    actual_order_id TEXT,                  -- algo orders: the market order a triggered stop became
+    error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_live_orders_trade ON live_orders (live_trade_id);
+CREATE INDEX IF NOT EXISTS idx_live_orders_status ON live_orders (env, status);
+
+CREATE TABLE IF NOT EXISTS live_state (        -- per environment: the wallet and the day's start for the daily stop
+    env TEXT PRIMARY KEY,
+    wallet REAL,                           -- USDT wallet balance (realized)
+    equity REAL,                           -- wallet + unrealized PnL
+    available REAL,
+    day TEXT,                              -- UTC day of day_start
+    day_start REAL,                        -- the equity the UTC day started with
+    status_json TEXT NOT NULL DEFAULT '{}', -- last poll, reconciliation, key check, problems
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS live_checks (       -- tradeagent live check runs (the scripted Binance Demo test)
+    id INTEGER PRIMARY KEY,
+    env TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    ok INTEGER,                            -- 1 = every step passed
+    steps_json TEXT NOT NULL DEFAULT '[]'
+);
+""",
+    ),
 ]

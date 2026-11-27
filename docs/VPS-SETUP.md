@@ -9,7 +9,7 @@ The VPS must be in a country where the trading venue's API works. **Binance refu
 **Order of the move:**
 1. Set up the VPS while the PC keeps trading: sections 1, 2 and 4 up to `doctor`.
 2. On the PC, commit and push, then clone on the VPS.
-3. On the PC, stop the agent (Overview > Stop) and close the dashboard.
+3. On the PC, stop the agent (Home > Agent > Stop) and close the dashboard.
 4. Copy the journal and Claude's context (section 3).
 5. Start the dashboard on the VPS.
 
@@ -135,4 +135,4 @@ The dashboard starts the agent; the agent starts TradingView in debug mode and d
 - **Close the remote desktop with "Disconnect", not "Sign out".** Signing out ends the programs.
 - **After a VPS reboot** the logon task starts once you log in. For a start without logging in, enable automatic logon, for example with Microsoft Sysinternals Autologon.
 - **The dashboard listens on 127.0.0.1 only (no password).** Open it in the VPS browser, or from your PC through an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 user@vps`). Do not start it with `--host 0.0.0.0` on the internet.
-- **Health check:** Overview > Agent should say Running, the snapshots should be ok, and "PC clock vs exchange" should be near 0 s.
+- **Health check:** Home > Agent should say Running with every TradingView chart up to date, and no clock warning under it (it shows when the PC clock is more than a second off).

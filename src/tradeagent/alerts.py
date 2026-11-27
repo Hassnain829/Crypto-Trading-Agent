@@ -174,6 +174,12 @@ def status_text(conn: Any, settings: Settings, prices: dict[str, float] | None =
     budget = settings.paper_account.max_open_risk
     lines.append(f"\nBalance {balance:.2f} USDT, equity {balance + unrealized:.2f} USDT"
                  + (f", open risk {risk / balance:.1%} of {budget:.0%}" if rows and budget and balance > 0 else ""))
+    try:  # Phase 6: the live positions with their stop and target on Binance
+        from tradeagent.live.report import status_lines
+
+        lines.extend(status_lines(conn, prices))
+    except Exception as exc:  # an older journal without the live tables
+        log.debug("live status not added: %s", exc)
     return "\n".join(lines)
 
 

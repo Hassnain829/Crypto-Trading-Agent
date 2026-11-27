@@ -18,6 +18,7 @@ import math
 import sqlite3
 import time
 from collections import Counter
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -38,6 +39,8 @@ BOOK = "exploration"
 M15_MS = 900_000
 M5_MS = 300_000
 DIP_SUFFIX = ":dip"  # the progress keys of the dip-entry pass ("engine:<coin>:<tf>:dip")
+DIP_STOP_FIRST = "stop reached before the dip entry"
+DIP_TARGET_FIRST = "target reached before the dip entry"
 REFERENCE = "BTC"  # the market whose shocks filters.btc_shock_wait_minutes watches
 BATCH = 5000  # snapshots read at a time (a live cycle has a few; a replay of years has hundreds of thousands)
 QUALITY_BARS = 8  # a Trendline breakout in the last 8 closed 15m candles (2 hours) makes a trade quality A
@@ -53,6 +56,31 @@ CHART_BARS = 2  # a breakout in the last 2 closed 4h candles counts
 
 def costs_from(settings: Settings) -> Costs:
     return Costs(settings.costs.maker_fee, settings.costs.taker_fee, settings.costs.slippage)
+
+
+@dataclass
+class Plan:
+    """What a confirmed setup's trade is, from data known when its confirming candle closed (SetupEngine.plan). The
+    shadow engine and the live trader (live/planner.py) both use it, so live plans exactly the shadow's trade."""
+
+    side: str
+    sign: int
+    order_time: int  # the confirming candle's close: decisions use data known then
+    order_price: float  # the 1m open at order_time (the entry price without a dip or an offset)
+    stop: float | None
+    reference: float | None  # the chart's swing risk |order price - stop| (after a stop floor); sets the target
+    problems: list[str]  # why no trade is possible (then status invalid)
+    planned: tuple[float, float] | None  # dip entries: the planned (target, partial) prices from the order price
+    htf: dict[str, str | None]
+    failed: list[str]  # the filters it fails (then a counterfactual: taken = 0)
+    btc_move: float | None
+    fear_greed: float | None
+    mode: str  # the exit mode: fixed | hybrid
+    quality: str  # A | B
+    quality_reason: str | None
+    oi_change: float | None
+    chart_4h: int | None
+    btc_change: float | None
 
 
 def zerolag_trend(values: dict[str, Any]) -> str | None:
@@ -530,17 +558,15 @@ class SetupEngine:
             reasons.append(f"BTC {btc:+.1%} in the last {q.btc_move_hours} h")
         return ("A" if reasons else "B"), "; ".join(reasons) or None, oi, chart, btc
 
-    def _open_trade(
-        self, v: Variant, setup: sqlite3.Row, symbol: str, tf: str, row: sqlite3.Row,
-        values: dict[str, Any], entry: sqlite3.Row, counts: Counter[str],
-    ) -> None:
+    def plan(self, v: Variant, side: str, symbol: str, tf: str, row: sqlite3.Row, values: dict[str, Any],
+             order_price: float) -> Plan:
+        """The trade a setup confirmed on `row` would be, from data known when that candle closed: stop, the target's
+        reference risk, the planned dip-entry levels, the filters it fails, the exit mode and the quality tier.
+        `order_price` is the 1m open at the candle's close. The live trader calls this too (live/planner.py)."""
         p = v.params
-        side = setup["side"]
         sign = 1 if side == "long" else -1
-        order_price = entry_ref = entry["open"]
-        limit = p.entry.mode == "limit"
         trend = "bull" if side == "long" else "bear"
-        entry_time = order_time = row["bar_time"] + tf_ms(tf)  # decisions use order_time; entry_time = the fill
+        order_time = row["bar_time"] + tf_ms(tf)  # decisions use order_time; the entry may come later
 
         problems: list[str] = []
         stop: float | None = None
@@ -553,10 +579,10 @@ class SetupEngine:
             problems.append("not enough candles for the stop")
         else:
             stop = min(c["low"] for c in recent) if sign > 0 else max(c["high"] for c in recent)
-            if sign * (entry_ref - stop) <= 0:
+            if sign * (order_price - stop) <= 0:
                 problems.append("stop on the wrong side of the entry")
         # The chart's swing sets the target (reference risk); anchor and multiplier only move the stop.
-        reference = abs(entry_ref - stop) if stop is not None and not problems else None
+        reference = abs(order_price - stop) if stop is not None and not problems else None
         if reference is not None and p.stop.min_pct and reference / order_price * 100 < p.stop.min_pct:
             reference = order_price * p.stop.min_pct / 100  # stop floor: a tight swing gets a wider stop
             stop = order_price - sign * reference
@@ -572,51 +598,11 @@ class SetupEngine:
                 level = min(c["low"] for c in hourly) if sign > 0 else max(c["high"] for c in hourly)
                 stop = min(stop, level) if sign > 0 else max(stop, level)
         if reference is not None and p.stop.multiplier != 1.0:
-            stop = entry_ref - sign * p.stop.multiplier * abs(entry_ref - stop)
-
-        # Dip entry: wait for the first 5m candle against the trade (process() made sure the entry is known). The stop
-        # and the targets stay the planned ones; a setup that reaches its stop or target while waiting is not entered.
-        dip: tuple[int, bool] | None = None
-        dip_missed: str | None = None
-        planned: tuple[float, float] | None = None
+            stop = order_price - sign * p.stop.multiplier * abs(order_price - stop)
+        # A dip entry keeps the planned target and partial prices, measured from the order price.
+        planned = None
         if p.entry.dip_5m_minutes and reference is not None and stop is not None and not problems:
             planned = (order_price + sign * p.exit.take_profit_r * reference, order_price + sign * p.exit.partial_r * reference)
-            dip = self._dip_entry(symbol, side, order_time, p.entry.dip_5m_minutes)
-            assert dip is not None, "process() handles a candle only once its dip entries are known"
-            entry_time = dip[0]
-            lo, hi = self.conn.execute(
-                "SELECT min(low), max(high) FROM candles WHERE symbol = ? AND timeframe = '1m' AND open_time >= ?"
-                " AND open_time < ?", (symbol, order_time, entry_time)).fetchone()
-            at_entry = self.conn.execute(
-                "SELECT open, high, low FROM candles WHERE symbol = ? AND timeframe = '1m' AND open_time = ?",
-                (symbol, entry_time)).fetchone()
-            if lo is not None and (lo <= stop if sign > 0 else hi >= stop):
-                dip_missed = "stop reached before the dip entry"
-            elif lo is not None and (hi >= planned[0] if sign > 0 else lo <= planned[0]):
-                dip_missed = "target reached before the dip entry"
-            elif at_entry is None:
-                dip_missed = "no 1m candle at the dip entry"
-            else:
-                entry, entry_ref = at_entry, at_entry["open"]
-                partial_passed = p.exit.mode != "fixed" and sign * (planned[1] - entry_ref) <= 0
-                if sign * (entry_ref - stop) <= 0 or sign * (planned[0] - entry_ref) <= 0 or partial_passed:
-                    dip_missed = "the price left the planned range before the dip entry"
-
-        # The limit price: the open, or offset_r of the way toward the stop. It fills in the first minute (within
-        # limit_minutes) that trades strictly through it; the trade starts in that minute.
-        if limit and p.entry.offset_r and reference is not None:
-            entry_ref = order_price - sign * p.entry.offset_r * reference
-        filled = not limit or (entry["low"] < entry_ref if sign > 0 else entry["high"] > entry_ref)
-        if limit and not filled and p.entry.limit_minutes > 1:
-            start = entry_time  # the minute the order is placed: right after the signal, or at the dip entry
-            for c in self.conn.execute(
-                "SELECT open_time, high, low FROM candles WHERE symbol = ? AND timeframe = '1m' AND open_time > ?"
-                " AND open_time < ? ORDER BY open_time",
-                (symbol, start, start + p.entry.limit_minutes * MINUTE_MS),
-            ):
-                if c["low"] < entry_ref if sign > 0 else c["high"] > entry_ref:
-                    filled, entry_time = True, c["open_time"]
-                    break
 
         htf = {name: self._htf_trend(symbol, name, order_time) for name in ("1h", "4h")}
         failed: list[str] = []
@@ -647,8 +633,8 @@ class SetupEngine:
                 failed.append("session")
         btc_move = self._btc_move(order_time, max(p.filters.btc_shock_wait_minutes, 60))
         if p.filters.btc_shock_wait_minutes:
-            recent = self._btc_move(order_time, p.filters.btc_shock_wait_minutes)
-            if recent is not None and recent >= p.filters.btc_shock_pct / 100:
+            shock = self._btc_move(order_time, p.filters.btc_shock_wait_minutes)
+            if shock is not None and shock >= p.filters.btc_shock_pct / 100:
                 failed.append("btc_shock")
         fear_greed = fear_greed_at(self.conn, order_time)
         if p.filters.fear_greed_extremes is not None and fear_greed is not None:
@@ -664,6 +650,77 @@ class SetupEngine:
         if mode == "htf_rule":
             mode = "hybrid" if htf["1h"] == trend and htf["4h"] == trend else "fixed"
         quality, quality_reason, oi_change, chart_4h, btc_change = self._quality(symbol, side, order_time)
+        return Plan(side, sign, order_time, order_price, stop, reference, problems, planned, htf, failed, btc_move,
+                    fear_greed, mode, quality, quality_reason, oi_change, chart_4h, btc_change)
+
+    def dip_check(self, v: Variant, symbol: str, plan: Plan, entry_time: int, entry_open: float | None) -> str | None:
+        """Why a dip entry at `entry_time` is not entered (None = it is): the price reached the stop or the planned
+        target while waiting, there is no price at the entry minute, or that minute opened outside the planned range.
+        `entry_open` is the 1m open at entry_time. The live trader calls this too (live/planner.py)."""
+        sign, stop, planned = plan.sign, plan.stop, plan.planned
+        assert stop is not None and planned is not None
+        lo, hi = self.conn.execute(
+            "SELECT min(low), max(high) FROM candles WHERE symbol = ? AND timeframe = '1m' AND open_time >= ?"
+            " AND open_time < ?", (symbol, plan.order_time, entry_time)).fetchone()
+        if lo is not None and (lo <= stop if sign > 0 else hi >= stop):
+            return DIP_STOP_FIRST
+        if lo is not None and (hi >= planned[0] if sign > 0 else lo <= planned[0]):
+            return DIP_TARGET_FIRST
+        if entry_open is None:
+            return "no 1m candle at the dip entry"
+        partial_passed = v.params.exit.mode != "fixed" and sign * (planned[1] - entry_open) <= 0
+        if sign * (entry_open - stop) <= 0 or sign * (planned[0] - entry_open) <= 0 or partial_passed:
+            return "the price left the planned range before the dip entry"
+        return None
+
+    def _open_trade(
+        self, v: Variant, setup: sqlite3.Row, symbol: str, tf: str, row: sqlite3.Row,
+        values: dict[str, Any], entry: sqlite3.Row, counts: Counter[str],
+    ) -> None:
+        p = v.params
+        side = setup["side"]
+        plan = self.plan(v, side, symbol, tf, row, values, entry["open"])
+        sign = plan.sign
+        order_price = entry_ref = plan.order_price
+        limit = p.entry.mode == "limit"
+        entry_time = order_time = plan.order_time  # decisions use order_time; entry_time = the fill
+        problems, stop, reference, planned = plan.problems, plan.stop, plan.reference, plan.planned
+
+        # Dip entry: wait for the first 5m candle against the trade (process() made sure the entry is known). The stop
+        # and the targets stay the planned ones; a setup that reaches its stop or target while waiting is not entered.
+        dip: tuple[int, bool] | None = None
+        dip_missed: str | None = None
+        if planned is not None:
+            dip = self._dip_entry(symbol, side, order_time, p.entry.dip_5m_minutes)
+            assert dip is not None, "process() handles a candle only once its dip entries are known"
+            entry_time = dip[0]
+            at_entry = self.conn.execute(
+                "SELECT open, high, low FROM candles WHERE symbol = ? AND timeframe = '1m' AND open_time = ?",
+                (symbol, entry_time)).fetchone()
+            dip_missed = self.dip_check(v, symbol, plan, entry_time, at_entry["open"] if at_entry else None)
+            if at_entry is not None and dip_missed not in (DIP_STOP_FIRST, DIP_TARGET_FIRST):
+                entry, entry_ref = at_entry, at_entry["open"]  # also when that minute opened outside the planned range
+
+        # The limit price: the open, or offset_r of the way toward the stop. It fills in the first minute (within
+        # limit_minutes) that trades strictly through it; the trade starts in that minute.
+        if limit and p.entry.offset_r and reference is not None:
+            entry_ref = order_price - sign * p.entry.offset_r * reference
+        filled = not limit or (entry["low"] < entry_ref if sign > 0 else entry["high"] > entry_ref)
+        if limit and not filled and p.entry.limit_minutes > 1:
+            start = entry_time  # the minute the order is placed: right after the signal, or at the dip entry
+            for c in self.conn.execute(
+                "SELECT open_time, high, low FROM candles WHERE symbol = ? AND timeframe = '1m' AND open_time > ?"
+                " AND open_time < ? ORDER BY open_time",
+                (symbol, start, start + p.entry.limit_minutes * MINUTE_MS),
+            ):
+                if c["low"] < entry_ref if sign > 0 else c["high"] > entry_ref:
+                    filled, entry_time = True, c["open_time"]
+                    break
+
+        htf, failed, mode = plan.htf, plan.failed, plan.mode
+        btc_move, fear_greed = plan.btc_move, plan.fear_greed
+        quality, quality_reason, oi_change, chart_4h, btc_change = (plan.quality, plan.quality_reason, plan.oi_change,
+                                                                    plan.chart_4h, plan.btc_change)
         sqz_fire, sqz_momentum = self._squeeze(symbol, tf, side, row["bar_time"])
         context = {
             "values": values,

@@ -208,6 +208,11 @@ def account_report(conn: sqlite3.Connection, settings: Settings) -> dict[str, An
         check("every trade explained (snapshot + reason)", f"{unexplained} without", unexplained == 0, 0.0),
         check("paper = exploration (consistency)", f"{checked - len(issues)}/{checked} match", not issues, 0.0),
     ]
+    from tradeagent.live.store import get_gate_approval
+
+    approval = get_gate_approval(conn)  # the user's go-live approval (2026-11-26): the real values stay, marked waived
+    for c in gate:
+        c["waived"] = bool(approval and not c["ok"] and c["name"] in (approval.get("waived") or []))
     return {
         "starting_balance": start,
         "balance": balance,
@@ -234,4 +239,6 @@ def account_report(conn: sqlite3.Connection, settings: Settings) -> dict[str, An
         "live_preview": preview,
         "gate": gate,
         "gate_met": all(c["ok"] for c in gate),
+        "gate_approval": approval,
+        "gate_approved": all(c["ok"] or c["waived"] for c in gate) if approval else False,
     }

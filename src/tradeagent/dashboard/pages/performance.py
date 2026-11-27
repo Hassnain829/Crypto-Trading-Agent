@@ -1,4 +1,5 @@
-"""Performance: the demo account's money view, the strategy's statistics, breakdowns and the go-live gate."""
+"""Results: one tab each for the demo account's money view, the strategy's statistics and breakdowns, the signal record
+and the go-live gate."""
 
 from __future__ import annotations
 
@@ -6,56 +7,45 @@ from nicegui import ui
 
 from tradeagent.dashboard.data import Store
 from tradeagent.dashboard.signal_card import record_view
+from tradeagent.dashboard.theme import STATUS
 from tradeagent.dashboard.widgets import (ChartOrEmpty, Section, Tile, bar_options, card, chart, column, empty,
-                                          histogram_options, kpi_grid, line_options, money, palette, pct, progress, rr,
-                                          set_options, set_series, signed_slot)
+                                          histogram_options, kpi_grid, lazy_tab_panels, line_options, money, palette, pct,
+                                          progress, rr, set_options, set_series, signed_slot, tab_shown, when)
 
 PERIODS = {"forward": "Forward test", "30d": "Last 30 days", "all": "All history"}
 
 
 def build(store: Store) -> None:
-    with ui.row().classes("w-full items-end justify-between"):
-        with ui.column().classes("gap-1"):
-            ui.label("Performance").classes("page-title")
-            ui.label("Money view of the demo account, and the strategy's statistics from the baseline's shadow trades "
-                     "(every signal, after fees, slippage and funding).").classes("page-intro")
-        period = ui.toggle(PERIODS, value="all").props("no-caps unelevated")
+    with ui.column().classes("gap-1"):
+        ui.label("Results").classes("page-title")
+        ui.label("How the demo account and the strategy did. The strategy's numbers come from its shadow trades: every "
+                 "signal, after fees, slippage and funding.").classes("page-intro")
+    with ui.tabs().props("align=left inline-label no-caps").classes("w-full page-tabs") as tabs:
+        t_demo = ui.tab("demo", label="Demo account", icon="account_balance_wallet")
+        t_strategy = ui.tab("strategy", label="Strategy", icon="insights")
+        t_record = ui.tab("record", label="Signal record", icon="fact_check")
+        t_gate = ui.tab("gate", label="Go-live gate", icon="flag")
+    # Each tab is built when first opened, and its timer works only while it is shown.
+    lazy_tab_panels(tabs, [(t_demo, lambda: demo_panel(store, tab_shown(tabs, t_demo)), "p-0 gap-4"),
+                           (t_strategy, lambda: strategy_panel(store, tab_shown(tabs, t_strategy)), "p-0 gap-4"),
+                           (t_record, lambda: record_panel(store, tab_shown(tabs, t_record)), "p-0 gap-4"),
+                           (t_gate, lambda: gate_panel(store, tab_shown(tabs, t_gate)), "p-0 gap-4")], t_demo)
 
-    ui.label("Demo account (since the forward test started)").classes("card-title mt-2")
+
+def demo_panel(store: Store, visible=lambda: True) -> None:
     with kpi_grid():
-        t_pnl, t_ret, t_win = Tile("Net PnL"), Tile("Account %"), Tile("Win rate")
+        t_pnl, t_ret, t_win = Tile("Net P/L"), Tile("Account %"), Tile("Win rate")
         t_exp, t_pf, t_dd, t_fees = Tile("Expectancy"), Tile("Profit factor"), Tile("Max drawdown"), Tile("Fees paid")
 
     with ui.row().classes("w-full gap-4 items-stretch"):
-        with card("Equity", "Demo balance after each closed trade", classes="flex-1 min-w-[420px]"):
+        with card("Balance", "Demo balance after each closed trade", classes="flex-1 min-w-[420px]"):
             eq = ChartOrEmpty(line_options([{"name": "Balance", "data": []}], "USDT", area=True), "260px",
                               "Starts with the first closed demo trade.")
         with card("Drawdown", "Distance below the previous balance high", classes="flex-1 min-w-[420px]"):
             dd = ChartOrEmpty(line_options([{"name": "Drawdown", "data": []}], "%", area=True), "260px",
                               "Starts with the first closed demo trade.")
-    with card("Daily PnL", "Closed demo trades per UTC day", classes="w-full"):
+    with card("Daily P/L", "Closed demo trades per UTC day", classes="w-full"):
         daily = ChartOrEmpty(bar_options([], []), "220px", "One bar per day with closed demo trades.")
-
-    strat_title = ui.label().classes("card-title mt-4")
-    with kpi_grid():
-        s_trades, s_win, s_exp, s_pf = Tile("Shadow trades"), Tile("Win rate"), Tile(
-            "Expectancy", "Average net R per trade, with its 95% range."), Tile("Profit factor")
-    with ui.row().classes("w-full gap-4 items-stretch"):
-        with card("Cumulative R", "Running total of the baseline's net R", classes="flex-1 min-w-[420px]"):
-            cum = chart(line_options([{"name": "Total R", "data": []}], "R"), "260px")
-        with card("Result per trade", "How many trades ended in each R band", classes="flex-1 min-w-[420px]"):
-            hist = chart(histogram_options([], [-1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2]), "260px")
-
-    with card("Breakdowns", "The baseline's shadow trades split by one property at a time", classes="w-full"):
-        breakdown_box = Section()
-    chosen = {"tab": "Variant"}  # the breakdown tab the user picked: kept when the tables are rebuilt
-
-    with card("Signal record", "How often v4's signals were right (won = net R > 0, after costs): 4 years of the Python "
-              "replay and since 1 Aug on the agent's own data, one property at a time", classes="w-full"):
-        record_box = Section()
-
-    with card("Go-live gate", "All checks must pass before live trading; you still decide", classes="w-full"):
-        gate_box = Section(ui.column().classes("w-full gap-3"))
 
     def refresh() -> None:
         p = palette()
@@ -87,8 +77,30 @@ def build(store: Store) -> None:
         set_options(daily.chart, bar_options([d for d, _ in days], [round(v, 2) for _, v in days]))
         daily.show(bool(days))
 
+    refresh()
+    ui.timer(30.0, lambda: visible() and refresh())
+
+
+def strategy_panel(store: Store, visible=lambda: True) -> None:
+    with ui.row().classes("w-full items-center justify-between"):
+        title = ui.label().classes("card-title")
+        period = ui.toggle(PERIODS, value="all").props("no-caps unelevated")
+    with kpi_grid():
+        s_trades, s_win, s_exp, s_pf = Tile("Shadow trades"), Tile("Win rate"), Tile(
+            "Expectancy", "Average net R per trade, with its 95% range."), Tile("Profit factor")
+    with ui.row().classes("w-full gap-4 items-stretch"):
+        with card("Cumulative R", "Running total of the strategy's net R", classes="flex-1 min-w-[420px]"):
+            cum = chart(line_options([{"name": "Total R", "data": []}], "R"), "260px")
+        with card("Result per trade", "How many trades ended in each R band", classes="flex-1 min-w-[420px]"):
+            hist = chart(histogram_options([], [-1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2]), "260px")
+
+    with card("Breakdowns", "The strategy's shadow trades split by one property at a time", classes="w-full"):
+        breakdown_box = Section()
+    chosen = {"tab": "Variant"}  # the breakdown tab the user picked: kept when the tables are rebuilt
+
+    def refresh() -> None:
         per = period.value
-        strat_title.set_text(f"Strategy · baseline shadow trades · {PERIODS[per].lower()}")
+        title.set_text(f"Strategy shadow trades · {PERIODS[per].lower()}")
         s = store.strategy(per)
         s_trades.set(f"{s['trades']:,}", f"total {s['total_r']:+.1f}R")
         s_win.set(pct(s["win_rate"]), "of closed shadow trades")
@@ -113,7 +125,7 @@ def build(store: Store) -> None:
 
         def breakdown_view() -> None:
             names = ["Variant"] + list(group_rows)
-            with ui.tabs().props("align=left dense") as tabs:
+            with ui.tabs().props("align=left dense no-caps") as tabs:
                 tab_items = {n: ui.tab(n) for n in names}
             tabs.on_value_change(lambda e: chosen.update(tab=e.value))
             with ui.tab_panels(tabs, value=tab_items.get(chosen["tab"], tab_items["Variant"])).classes(
@@ -129,28 +141,62 @@ def build(store: Store) -> None:
             tabs.value = chosen["tab"] if chosen["tab"] in tab_items else "Variant"
         breakdown_box.show((per, repr(variant_rows), repr(group_rows)), breakdown_view)
 
+    period.on_value_change(lambda _: refresh())
+    refresh()
+    ui.timer(30.0, lambda: visible() and refresh())
+
+
+def record_panel(store: Store, visible=lambda: True) -> None:
+    with card("Signal record", "How often v4's signals were right (won = net R > 0, after costs): 4 years of the Python "
+              "replay and since 1 Aug on the agent's own data, one property at a time", classes="w-full"):
+        record_box = Section()
+
+    def refresh() -> None:
         record = store.signal_record()
         record_box.show(repr(record), lambda: record_view(record))
 
-        checks = tuple((c["name"], c["ok"], c["value"], round(c["progress"], 3)) for c in gate["gate"])
+    refresh()
+    ui.timer(60.0, lambda: visible() and refresh())
+
+
+def gate_panel(store: Store, visible=lambda: True) -> None:
+    with card("Go-live gate", "The checks the demo results must pass before live trading; you still decide",
+              classes="w-full"):
+        gate_box = Section(ui.column().classes("w-full gap-3"))
+
+    def refresh() -> None:
+        gate = store.gate()
+        checks = tuple((c["name"], c["ok"], c.get("waived"), c["value"], round(c["progress"], 3)) for c in gate["gate"])
+        approval = gate.get("gate_approval")
 
         def gate_view() -> None:
             met = sum(1 for c in gate["gate"] if c["ok"])
-            ui.label(f"{met} of {len(gate['gate'])} checks met"
-                     + (" · GATE MET: ready for your approval" if gate["gate_met"] else "")).classes("text-sm font-semibold")
+            with ui.row().classes("items-center gap-2"):
+                if gate["gate_met"]:
+                    ui.label("Gate met: ready for your approval").classes("pill").style(f"color:{STATUS['good']}")
+                elif gate.get("gate_approved"):
+                    ui.label("Approved by you").classes("pill").style(f"color:{STATUS['good']}")
+                ui.label(f"{met} of {len(gate['gate'])} checks met").classes("text-sm font-semibold")
+            if approval:
+                ui.label(f"Your go-live approval on {when(approval['at'])}: {approval.get('note') or ''}").classes(
+                    "muted text-xs")
             for c in gate["gate"]:
                 with ui.row().classes("w-full items-center gap-4 no-wrap"):
-                    ui.icon("check_circle" if c["ok"] else "radio_button_unchecked", size="20px").classes(
-                        "profit" if c["ok"] else "muted")
-                    ui.label(c["name"][:1].upper() + c["name"][1:]).classes("text-sm w-[300px]")
+                    icon = ui.icon("check_circle" if c["ok"] else "verified_user" if c.get("waived") else
+                                   "radio_button_unchecked", size="20px")
+                    if c.get("waived"):
+                        icon.style(f"color:{STATUS['warning']}")
+                    else:
+                        icon.classes("profit" if c["ok"] else "muted")
+                    ui.label(c["name"][:1].upper() + c["name"][1:] + (" (waived by you)" if c.get("waived") else "")).classes(
+                        "text-sm w-[300px]")
                     with ui.column().classes("flex-1"):
                         progress(c["progress"], c["ok"])
                     ui.label(c["value"]).classes("text-sm num w-[220px] text-right")
-        gate_box.show((checks, gate["gate_met"]), gate_view)
+        gate_box.show((checks, gate["gate_met"], repr(approval)), gate_view)
 
-    period.on_value_change(lambda _: refresh())
     refresh()
-    ui.timer(30.0, refresh)
+    ui.timer(60.0, lambda: visible() and refresh())
 
 
 def _round(v: float | None, digits: int) -> float | None:

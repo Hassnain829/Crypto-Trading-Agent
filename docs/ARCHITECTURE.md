@@ -16,7 +16,9 @@ Shadow Simulator ◄── trading venue prices (1m / 5m / 15m / 1h, public API;
         │
         ├──► Exploration book (unlimited, never stops)
         ├──► Paper account (live rules)
-        └──► Live broker (Phase 6, real orders on the trading venue)
+        └──► Live trader (Phase 6): the same plan, decided in real time from the
+             snapshots and the engine's own code; real orders on Binance (Demo or Live),
+             stop and target on the exchange, reconciliation, a check against the shadow trade
         │
         ▼
 SQLite journal ◄───► Dashboard (NiceGUI, English UI)
@@ -42,23 +44,24 @@ Research pack ──► Claude Code (Pro) ──► proposals
 | Shadow Simulator + Tracker (`sim/`) | Simulates trades on 1m candles with real prices, fees, slippage and funding | 2 ✓ |
 | Agent (`agent.py`) | One process: reader, market data, setup engine, tracker and paper account at every candle close | 2 ✓ |
 | Paper account + Risk Engine (`account/`) | Live-like ledger with all live rules; `PaperBroker` behind the broker interface | 3 ✓ |
-| Dashboard (`dashboard/`) | Monitoring and control in the browser: seven pages (Brain since 2026-11-13), settings with an audit log, exchange keys, live preview | 4 ✓ |
+| Dashboard (`dashboard/`) | Monitoring and control in the browser. Six pages since 2026-11-27: Home (money, every open trade with its stop-loss, take-profit and P/L, the agent, the kill switch), Live (Binance Demo and Binance Live tabs, the mode switch), Trades, Results (demo account, strategy, signal record, go-live gate), Research (Learning, Brain) and Settings (with an audit log, exchange keys, the live preview, and the System sections: agent log, events, data quality, resources, indicator versions). The old addresses /performance, /learning, /brain and /system still open | 4 ✓ |
 | Pattern brain (`brain/`) | The agent's own chart reading on 15m/1h/4h/1d from its Binance candles (SMC [LuxAlgo] port, about 60 candle formations, chart patterns at three sizes, swing failure, Quasimodo, OTE, RSI divergence, oscillators, volume profile, Renko, Elliott, harmonics, moon); a setup library (lower-timeframe trigger x higher-timeframe place x stop rule x side) recorded as paper trades in its own `data/brain.db`, with a 4-year history (chance copies included) and a scoreboard. Started by the agent after each cycle (`tradeagent brain step`, idle priority); it only reads the journal and never trades (research/notes/2026-11-13-pattern-brain-design.md) | 2026-11-13 |
 | Market-flow recorder (`flow/`) | One long-running process (`tradeagent flow run`) that records Binance liquidation orders, aggregated trades per minute (taker side, $50k/$250k/$1M trades apart) and the order book every minute, plus Coinalyze's 1-minute liquidation history and 12-hour bars and the S&P 500's daily closes, in its own `data/streams.db`; each trade's context stores a summary known at the decision. Recorded only (research/notes/2026-11-18-new-data-plan.md) | 2026-11-18 |
-| Signal card (`setups/card.py`) | For each baseline signal: how often v4's trades like it won over 4 years (research/signal_card_history.json) and since 1 Aug (the journal, rebuilt daily), by coin and side, tier, stop distance, BTC's 12 h move and the two flags on forward trial; recorded in the trade's context, sent with the demo trade's phone message, shown on the trade detail and the Performance page (`dashboard/signal_card.py`). Display only | 2026-11-18 |
+| Signal card (`setups/card.py`) | For each baseline signal: how often v4's trades like it won over 4 years (research/signal_card_history.json) and since 1 Aug (the journal, rebuilt daily), by coin and side, tier, stop distance, BTC's 12 h move and the two flags on forward trial; recorded in the trade's context, sent with the demo trade's phone message, shown on the trade detail and on Results > Signal record (`dashboard/signal_card.py`). Display only | 2026-11-18 |
 | Settings store (`settings_store.py`) | Dashboard overrides of settings.yaml, validated and audited; the agent applies them every cycle | 4 ✓ |
 | Alerts (`alerts.py`) | Phone notifications through the ntfy app (Telegram is blocked from the VPS): failing reads and clock drift (agent), a silent agent (dashboard), notices (signal version, TradingView restart or update, demo trades); optional outside healthcheck ping; keys in `.env` | 5 ✓ |
 | Learning loop (`learning/`) | Research pack for Claude (`pack.py`); allowed changes (`space.py`); Experiment Manager: validation, history screen, forward judging, re-confirmation, promotion and lessons (`experiments.py`, `screen.py`); background jobs (`runner.py`) | 5 ✓ |
 | TradingView MCP server (optional) | Lets Claude Code look at charts during research sessions (needs Node.js) | 5 |
-| Live Broker | Real orders on the trading venue and reconciliation | 6 |
+| Live trader (`live/`) | **Built 2026-11-26; trading on Binance Demo since 2026-11-26 16:23 UTC.** It runs in its own thread in the agent process, with its own journal connection and Binance clients, in two environments: Binance Demo (Demo Trading, `demo-fapi`) and Binance Live. Its parts:<br>• `planner.py`: the baseline's confirmations replayed in memory on snapshots the engine has not handled yet, and the plan from the engine's own `_plan` / `_dip_entry` / `_dip_check`<br>• `exchange.py`: limit and market orders, algo stops, positions, fills, income, the API key's restrictions<br>• `trader.py`: entries at the dip minute (GTC limit at the minute's open, cancelled at its end; once the minute traded through it, the rest at market: `live.chase`), the stop and target on Binance after every fill, exits, the 72 h time limit, reconciliation, the kill switch, the safety rails and the check against the shadow trade<br>• `store.py`<br>• `report.py`<br>Commands `tradeagent live status / check / compare / mode / approve-gate`; the dashboard's Live page. See [phase 6](phases/phase-6-live-trading.md) | 6 |
 
-## 3. Processes on the host (PC now, VPS later)
+## 3. Processes on the VPS
 
 | Process | How it runs | Recovery |
 |---|---|---|
 | TradingView Desktop | GUI app in a logged-in Windows session, started with the debug port (`scripts/launch_tradingview_debug.ps1`) | Watchdog restarts it; on the VPS, Windows auto-logon brings it back after a reboot |
-| `agent` (Python) | Windows service or startup task | Auto-restart on crash |
-| `dashboard` (Python) | Windows service or startup task, `127.0.0.1:8080` | Auto-restart on crash |
+| `dashboard` (Python) | The scheduled task CryptAI-Dashboard at logon (`scripts/run_forever.ps1 -Command dashboard`), `127.0.0.1:8080` | `run_forever` restarts it |
+| `agent` (Python) | Started and supervised by the dashboard (`supervisor.py`; one agent at a time, `data/agent.lock`) | The dashboard restarts it after a crash |
+| Live trader | A thread of the agent (Phase 6) | The agent restarts it each cycle if it died; after any restart it reconciles with Binance first, and the stop and target orders on Binance protect open trades meanwhile |
 | `brain step` (Python) | Started by the agent after each cycle in its own process at idle priority (skipped while the last one runs); output in data/logs/brain.log | The next cycle starts it again |
 | `flow run` (Python) | Kept running by the agent (started after a cycle when its heartbeat in data/streams.db is older than 2 minutes), below-normal priority; exits when the agent's heartbeat is 15 minutes old; output in data/logs/flow.log | The next cycle starts it again |
 | Research (optional) | The agent writes the research pack daily; with `research.enabled` it also starts `claude -p "/research"` (needs the claude CLI and a Pro login) | Next day's run |
@@ -74,6 +77,10 @@ TradingView Desktop is a GUI app, so it needs a logged-in user session. On the V
 5. Simulated entry price = the venue's 1m open right after the candle close. A market entry adds slippage. A limit entry (baseline v2) fills only if that minute trades through the price. The trade is recorded once that 1m candle has closed, so normally in the next cycle.
 6. Outcome tracking runs on every new 1m candle.
 7. The paper account takes the baseline's new trades under the live rules and settles the ones that closed.
+8. Live (Phase 6) does not wait for that record.
+   - At `t + 1.5s` the live trader syncs the newest 1m and 5m candles of the coins with a waiting setup.
+   - When a 5m candle just closed against the trade (v4's dip entry) or the 60-minute wait ended, it places the limit order at the open of the minute that just started and cancels it at the end of that minute.
+   - The stop and target go to Binance right after the fill. The trader reads its orders every 5 s while trades are open and reconciles every 60 s.
 
 ## 5. Data model
 
@@ -96,12 +103,13 @@ Tables are added by migrations when each phase designs them.
 | `agent_status`, `baseline_history` | The agent's heartbeat for the dashboard; every strategy version the paper account followed | 4 ✓ |
 | `experiments` | One rule change: source (claude, user, setups.yaml), change, hypothesis, status (screening → running → reconfirming → promoted, or lost / rejected / stopped), comparison windows, history screen and verdict, lesson | 5 ✓ |
 | lessons | Research memory: `experiments.lesson` plus `research/lessons.md` (and `research/results.tsv`, rebuilt with every pack) | 5 ✓ |
+| `live_trades`, `live_orders`, `live_state`, `live_checks` | Live trading per environment (`demo` / `live`):<br>• `live_trades`: every live decision with its plan, fills, PnL, fees, funding, R and the matching shadow trade<br>• `live_orders`: every order sent<br>• `live_state`: the wallet and the day's start<br>• `live_checks`: the Binance Demo check runs<br>Settings keys `live_mode`, `live_approval` and `gate_approval` are in `settings` (audited) | 6 (migration 18) |
 
 ## 6. Tech stack
 
 | Area | Choice |
 |---|---|
-| Language | Python 3.12+ (tested on 3.14.6) |
+| Language | Python 3.12+ (the VPS runs 3.14.8) |
 | Exchange access | ccxt, one class per venue (`binanceusdm`, `coinbase`, `krakenfutures`, `coinbaseinternational`, `bitget`, `mexc`) |
 | Statistics | pandas, numpy (statistics only, never indicators) |
 | Storage | SQLite in WAL mode, versioned migrations |
@@ -139,7 +147,11 @@ Crypt-Ai-Trading/
 │   ├── setups/              setup rules, variants, engine, reports, independent trade check
 │   ├── sim/                 shadow simulator and tracker
 │   ├── account/             paper account: rules, kill switch, broker interface, engine, report
-│   ├── learning/  dashboard/   (added in Phases 4–5)
+│   ├── live/                live trading on Binance Demo / Live (Phase 6): planner, exchange, trader, store, report
+│   ├── learning/            research pack, experiments, history screens, leaderboard
+│   ├── dashboard/           the NiceGUI dashboard and its pages
+│   ├── brain/               the pattern brain (its own data/brain.db; never trades)
+│   ├── flow/                the market-flow recorder (its own data/streams.db; recorded only)
 ├── tests/
 ├── docs/
 └── data/                    journal.db, logs (created at runtime, not in git)

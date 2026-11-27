@@ -20,11 +20,13 @@ STATUS_ICON = {"promoted": "military_tech", "lost": "close", "rejected": "block"
                "running": "science", "reconfirming": "verified", "screening": "history"}
 
 
-def build(store: Store) -> None:
-    with ui.column().classes("gap-1"):
-        ui.label("Learning").classes("page-title")
-        ui.label("The agent never changes its own rules in secret. Every idea becomes a variant that runs beside the baseline "
-                 "on the same signals; only ideas that win on old and fresh data replace it.").classes("page-intro")
+def build(store: Store, header: bool = True) -> None:
+    """The Learning tab of Research (header=False there)."""
+    if header:
+        with ui.column().classes("gap-1"):
+            ui.label("Learning").classes("page-title")
+    ui.label("The agent never changes its own rules in secret. Every idea becomes a variant that runs beside the baseline "
+             "on the same signals; only ideas that win on old and fresh data replace it.").classes("page-intro")
 
     data = store.learning()
     tested = data["tested"]
@@ -196,8 +198,26 @@ def build(store: Store) -> None:
                         ui.label(dec["date"]).classes("muted text-xs num")
                         ui.label(dec["text"]).classes("text-sm")
     with ui.row().classes("w-full justify-end"):
-        ui.button("Approve for live trading", icon="verified").props("unelevated").tooltip(
-            "Becomes available in Phase 6, once the go-live gate is met").set_enabled(False)
+        waiting = store.live_approval_needed()
+
+        def approve_live() -> None:
+            with ui.dialog() as dialog, ui.card().classes("card gap-3 min-w-[420px]"):
+                ui.label("Approve the new strategy for live?").classes("card-title")
+                ui.label(f"The demo follows {waiting['variant_id']}; live still has {waiting['approved']} approved and "
+                         "takes no new trade until you approve.")
+                with ui.row().classes("w-full justify-end gap-2"):
+                    ui.button("Cancel", on_click=dialog.close).props("flat")
+
+                    def go() -> None:
+                        store.approve_strategy_for_live()
+                        dialog.close()
+                        ui.notify("Approved for live trading", type="positive")
+                    ui.button("Approve", on_click=go).props("unelevated")
+            dialog.open()
+        ui.button("Approve for live trading", icon="verified", on_click=approve_live).props("unelevated").tooltip(
+            f"Live trades {waiting['approved']}; the demo now follows {waiting['variant_id']}" if waiting else
+            "Live trades the strategy you approved when you switched it on (Live page); nothing waits").set_enabled(
+            bool(waiting))
 
     def promote_dialog(row: dict) -> None:
         early = not row["confirmed"]

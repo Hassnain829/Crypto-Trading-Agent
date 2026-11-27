@@ -15,8 +15,9 @@ from nicegui import run, ui
 from tradeagent import exchanges
 from tradeagent.config import PaperAccountConfig
 from tradeagent.dashboard.data import Store
+from tradeagent.dashboard.pages import system
 from tradeagent.dashboard.widgets import (ChartOrEmpty, Tile, card, column, line_options, mode, money, pct, set_rows,
-                                          status_pill, tz_label, when)
+                                          status_pill, tab_shown, tz_label, when)
 from tradeagent.journal.db import now_ms
 from tradeagent.settings_store import GROUPS, EditableField, audit_log, current, reset_value, set_value
 from tradeagent.venues import get_venue
@@ -34,6 +35,13 @@ SECTIONS = [
     ("alerts", "Alerts", "notifications"),
     ("audit", "Audit log", "history"),
 ]
+SYSTEM = [  # what the agent does under the hood (read only; the System page before)
+    ("logs", "Agent log", "terminal"),
+    ("events", "Events", "notifications"),
+    ("quality", "Data quality", "fact_check"),
+    ("resources", "Resources", "memory"),
+    ("indicators", "Indicator versions", "tune"),
+]
 GROUP_FOR = {"account": 0, "live": 1, "costs": 2, "gate": 3, "tradingview": 4, "research": 5, "exchanges": 6, "alerts": 7}
 
 
@@ -45,6 +53,9 @@ def build(store: Store, section: str = "account") -> None:
     with ui.row().classes("w-full gap-4 no-wrap items-start"):
         with ui.tabs().props("vertical dense inline-label").classes("w-[230px] shrink-0 card p-1") as tabs:
             tab = {key: ui.tab(key, label=label, icon=icon).props("no-caps").classes("justify-start") for key, label, icon in SECTIONS}
+            ui.label("System").classes("section-label px-4 pt-4 pb-1")
+            tab.update({key: ui.tab(key, label=label, icon=icon).props("no-caps").classes("justify-start")
+                        for key, label, icon in SYSTEM})
         tabs.on_value_change(lambda e: ui.navigate.history.replace(f"/settings/{e.value}"))
         with ui.tab_panels(tabs, value=tab.get(section, tab["account"])).props("vertical animated=false").classes(
                 "flex-1 min-w-0 bg-transparent"):
@@ -72,6 +83,24 @@ def build(store: Store, section: str = "account") -> None:
                 markets_panel(store)
             with ui.tab_panel(tab["audit"]).classes("p-0"):
                 audit_panel(store)
+            holders = {}
+            for key, _, _ in SYSTEM:
+                with ui.tab_panel(tab[key]).classes("p-0 gap-4") as holders[key]:
+                    pass
+    # The System sections are built when first opened, and their timers work only while shown.
+    builders = {"logs": lambda: system.logs_panel(store, tab_shown(tabs, tab["logs"])),
+                "events": lambda: system.events_panel(store, tab_shown(tabs, tab["events"])),
+                "quality": lambda: system.quality_panel(store), "resources": lambda: system.resources_panel(store),
+                "indicators": lambda: system.indicators_panel(store)}
+    built: set[str] = set()
+
+    def show_system(name: object) -> None:
+        if name in builders and name not in built:
+            built.add(name)
+            with holders[name]:
+                builders[name]()
+    show_system(section)
+    tabs.on_value_change(lambda e: show_system(e.value))
 
 
 # ---- generic form for editable settings -----------------------------------------------------------
@@ -200,7 +229,7 @@ def live_preview_panel(store: Store, inputs: dict[str, Any]) -> None:
             values = {}
             for path, (f, el) in inputs.items():
                 key = path.split(".", 1)[1]
-                if key == "exchange":
+                if not path.startswith("live_account.") or key == "exchange":  # live.* are the trader's, not limits
                     continue
                 try:
                     values[key] = _from_input(f, el.value, list(store.settings.exchange.symbols))
@@ -370,7 +399,7 @@ def rules_panel(store: Store) -> None:
     path = store.defaults.resolve(store.defaults.shadow.setups)
     catalog = load_catalog(store.defaults.resolve(store.defaults.tradingview.catalog))
     with card("Strategy rules", "config/setups.yaml: the baseline and its manual one-change variants (Claude's experiments "
-              "are on the Learning page). Saved rules apply in the next agent cycle; changed rules get a new variant id and "
+              "are on Research > Learning). Saved rules apply in the next agent cycle; changed rules get a new variant id and "
               "start collecting trades from zero.", classes="w-full"):
         editor = ui.codemirror(path.read_text(encoding="utf-8"), language="YAML",
                                theme="vscodeDark" if mode() == "dark" else "vscodeLight").classes("w-full h-[520px] min-w-0")

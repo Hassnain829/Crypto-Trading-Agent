@@ -21,12 +21,12 @@ The YouTube strategies (4H range, Q-Trend + Klinger, Zero Lag) are references on
 
 | Topic | Decision |
 |---|---|
-| Exchange | Binance, USDT-M perpetual futures |
-| Coins | XRP, LINK, SOL (more later) |
-| TradingView symbols | `BINANCE:XRPUSDT.P`, `BINANCE:LINKUSDT.P`, `BINANCE:SOLUSDT.P` (same exchange as execution) |
-| Trading timeframes | 5m and 15m |
+| Exchange | Binance, USDT-M perpetual futures (the user's account with Pakistani KYC, from the Pakistani VPS) |
+| Coins | XRP, SOL, ETH (ETH replaced LINK on 2026-10-04; more later) |
+| TradingView symbols | `BINANCE:XRPUSDT.P`, `BINANCE:SOLUSDT.P`, `BINANCE:ETHUSDT.P` (same exchange as execution) |
+| Trading timeframes | 15m signals with a 5m dip entry since strategy v4 (2026-10-24); the 5m charts are still read and recorded |
 | Overview timeframes | 1h and 4h (trend context and exit choice) |
-| Style | Scalping, many trades |
+| Style | Planned as scalping. Since v4 (2026-10-24) the trades last hours to a few days, about 1–2 a day, because 5m scalping lost in every test (research/notes/2026-11-08-audit-and-scalp.md) |
 
 ### Signals and indicators
 
@@ -34,9 +34,9 @@ The YouTube strategies (4H range, Q-Trend + Klinger, Zero Lag) are references on
 |---|---|
 | Signal source | TradingView Desktop (Essential plan), read by the agent over CDP (the TradingView MCP is optional, for research sessions) |
 | Webhook alerts | Not used. The agent reads the chart directly. Alerts may be added later only as a backup. |
-| Indicators | Max 5 per chart (Essential limit): Q-Trend, Klinger, VWAP, AlgoAlpha Zero Lag Signals, ATP MACD Signal System |
+| Indicators | Max 5 per chart (Essential limit): Q-Trend, Klinger, AlgoAlpha Zero Lag Signals, Squeeze Momentum [LazyBear] (replaced VWAP on 2026-10-20, signal version 6), and ATP MACD on 5m / Dynamic Trendline Breakout [RFX] on 15m (since 2026-10-18). The settings below are signal version 1's; later changes are in the decision log and [TRADINGVIEW-SETUP.md](TRADINGVIEW-SETUP.md) |
 | Indicator settings | Signal Version 1, verified on TradingView. Full list in [TRADINGVIEW-SETUP.md](TRADINGVIEW-SETUP.md). Q-Trend: ATR period 32, EMA smoother 10. Klinger (everget): fast 38, slow 60, histogram. Zero Lag: length 70, multiplier 1.2. ATP MACD: Custom 12/26/9, No Filter. VWAP: Session, bands 1 and 2. |
-| Layouts | AGENT-XRP, AGENT-LINK, AGENT-SOL (5m + 15m), AGENT-HTF (1h + 4h); templates "Scalp" and "Trend" |
+| Layouts | AGENT-XRP, AGENT-ETH (the former AGENT-LINK), AGENT-SOL (5m + 15m), AGENT-HTF (1h + 4h); templates "Scalp" (5m), "scalp15" (15m) and "Trend" |
 | Indicators in Python | None. Python never calculates indicators. It only reads TradingView values. |
 | Candles | Only closed candles are used for decisions. |
 | Settings tracking | Indicator settings are saved with every trade. A change creates a new "signal version". |
@@ -47,7 +47,7 @@ The YouTube strategies (4H range, Q-Trend + Klinger, Zero Lag) are references on
 | Topic | Decision |
 |---|---|
 | Exploration book | Unlimited trades. No daily loss limit and no drawdown stop. It never stops learning. |
-| Paper account | Live-like simulation: $150, 2% risk, max 2 positions, daily loss stop 10–12%. Runs beside exploration and never blocks it. |
+| Paper account (demo) | Live-like simulation, forward since 2026-10-04 at $150: 2% risk, 3% on quality-A trades, a 12% open-risk budget (a trade that would go over it is made smaller), max 5 open and 2 a coin, an opposite signal is skipped, a coin's first position is always allowed, no daily stop. Runs beside exploration and never blocks it. |
 | Costs | Fees and slippage always included (Binance VIP0: 0.02% maker, 0.05% taker). |
 | Variants | Many variants are tested in parallel on the same signals. |
 | History | TradingView Strategy Tester (~35 days of 5m data with Essential) plus forward shadow trading is enough. |
@@ -59,6 +59,7 @@ The YouTube strategies (4H range, Q-Trend + Klinger, Zero Lag) are references on
 | Fixed take-profit | Used when the higher timeframes do not confirm the trend |
 | Hybrid exit | When 1h/4h confirm the trend: close 50% at 1R, move the stop to break-even, trail the rest |
 | Testing | Fixed, hybrid and the HTF rule all run as parallel variants, so the data confirms whether the rule helps |
+| Strategy v4 (now) | Fixed: the 10-candle swing stop and a 1.5R target, plus the 72-hour time limit; hybrid and smart exits lost in the tests (research/notes/2026-10-29-exits-plan.md) |
 
 ### Learning
 
@@ -75,15 +76,19 @@ The YouTube strategies (4H range, Q-Trend + Klinger, Zero Lag) are references on
 | What you see | Net PnL (after fees) and account % |
 | What the agent learns from | R (net profit ÷ planned risk) |
 
-### Live trading (later)
+### Live trading (Phase 6, approved 2026-11-26)
 
 | Topic | Decision |
 |---|---|
-| Capital | $100–150 |
-| Risk per trade | 2% |
-| Max positions | 2 total (1 per coin) |
-| Daily loss stop | 10–12% |
-| Orders | Stop-loss and take-profit placed on Binance as orders right after entry |
+| Modes | Binance Demo (Binance's Demo Trading, fake money) for testing, then Binance Live; the user switches to live in the dashboard himself. One mode takes new trades at a time. |
+| Capital | $200–250 USDT in the user's futures wallet |
+| Risk per trade | The same as the demo: 2%, 3% on quality-A trades, the 12% open-risk budget |
+| Limits | The same as the demo: max 5 open, 2 a coin, opposite signals skipped, a coin's first position always allowed, leverage cap 10x |
+| Daily loss stop | 10% of the day's starting balance, open losses included; the user adjusts it in the dashboard |
+| Entries | Exactly the demo's: the same signals, dip wait, limit price and minute |
+| Orders | Stop-loss (an algo STOP_MARKET) and take-profit (a reduce-only limit) on Binance right after every fill; a position whose stop cannot be placed is closed at once |
+| Strategy changes | Live keeps the version the user approved; a new baseline needs "Approve for live trading" |
+| Details | [phase-6-live-trading.md](phases/phase-6-live-trading.md) |
 
 ### Dashboard
 
@@ -100,18 +105,18 @@ The YouTube strategies (4H range, Q-Trend + Klinger, Zero Lag) are references on
 
 | Topic | Decision |
 |---|---|
-| Host for now | Your Windows PC runs everything: TradingView Desktop (debug mode) and the project. |
-| Server later | Windows VPS (DatabaseMart), 8 GB RAM, 2 GPU (as reported). You will set it up yourself: install TradingView, log in to the same account (layouts sync), run the project through VS Code. Ask Claude for the steps when moving. The location must be allowed by Binance. |
-| TradingView | Desktop app on the PC now; on the VPS later |
+| Host | The Websouls Windows VPS in Pakistan since 2026-10-14/18 (Windows Server 2022, 3 cores, 8 GB, IP 185.228.92.43, auto-logon). The PC agent is retired and must never run again (two agents would trade the same account). See [VPS-SETUP.md](VPS-SETUP.md). |
+| Startup | The scheduled task CryptAI-Dashboard starts the dashboard at logon; the dashboard starts the agent and restarts it after a crash; the agent opens TradingView in debug mode. A daily backup task runs at 03:00 local time. |
+| TradingView | The sideloaded Desktop app on the VPS (it updates itself), the 4 AGENT layouts in one tab each |
 
 ## 3. Out of scope for now
 
 - Webhook alerts
-- Indicators written in Python
+- Indicators written in Python for trading decisions (research copies and the pattern brain only read and record; see the decision log)
 - TradingView charts inside the dashboard
 - Dashboard login / security
 - Claude API (the Pro plan is used instead)
-- Coins other than XRP, LINK, SOL
+- Coins other than XRP, SOL, ETH for the demo and live accounts (the shadow book and the research test others)
 
 ## 4. Open items
 
@@ -166,3 +171,9 @@ The YouTube strategies (4H range, Q-Trend + Klinger, Zero Lag) are references on
 | 2026-11-18 | **The market-flow recorder (approved by the user: "B and C start krdo full"; recorded only, no decision uses it).** The user wants the agent to read whales, the order book and liquidations like a professional. No free history exists for Binance's liquidations or large trades, so the agent now keeps a recorder running (`tradeagent flow run`, flow/, its own data/streams.db, below-normal priority, restarted after each cycle when it is gone, exits when the agent's heartbeat is 15 minutes old): Binance's liquidation orders and aggregated trades from the futures WebSocket (the /market path; the old /stream URL connects but sends nothing), summed per minute by the taker's side with large trades of $50k / $250k / $1M apart; the REST order book (1000 levels) of the coins every minute; and Coinalyze's 1-minute liquidation history every hour (COINALYZE_API_KEY in .env), kept for good. Each trade's `context_json.flow` stores, from data before the decision: the taker imbalance over 15m/1h/4h, the $250k+ trades over 1h/4h, the liquidated longs and shorts over 1h/4h/12h (our stream and Coinalyze), and the order book's imbalance within 0.5%/1% and its largest levels. The pre-registered research on the history that does exist (quarter-hour order flow, bookDepth, a liquidation map from open interest, macro; research/notes/2026-11-18-new-data-plan.md) decides, with the user, whether any of it ever enters a decision. |
 | 2026-11-18 | **The signal card (approved by the user: "jab B and C complete hojaen ... tou A bhi last mai start krdena"; display and record only, no decision uses it).** The user asked how often the indicator's signals were right and what the chances of a signal are. Each baseline signal now carries a card (setups/card.py; `context_json.card`, in the demo trade's phone message with `alerts.signal_card`, and on the trade's detail in the dashboard): how often v4's trades like it won (net R > 0), their average net R and their count, over 4 years (the Python replay, research/signal_card_history.json from research/tools/signal_card_history.py) and since 1 Aug (the agent's own trades, rebuilt from the journal once a day), one property at a time: coin and side, tier, the stop's distance, BTC's 12 h move, and the two flags that passed the new-data tests and are on forward trial (B4b: the trade goes against the S&P 500's last daily move; B3a2: the last 24 h of liquidations in the top third of 90 days). For these flags the recorder also reads the S&P 500's daily closes (Yahoo) and Coinalyze's 12 h liquidation bars every hour. The Performance page shows the whole record, from the bare Q-Trend arrow (42% won over 4 years, a coin flip after costs) to v4's trades (43% over 4 years, 54% since 1 Aug). The card does not add the groups into one probability: in the tests no mix of them predicted a single trade better than the overall rate (AUC 0.50/0.51). |
 | 2026-11-21 | **A TradingView that comes up without charts is started again (approved by the user: "iska pakka ilaaj bhi krdo").** After the 14:10 UTC memory restart, TradingView started without any window or chart tab. Its debug port answered, so the watchdog only logged "not ready", and the agent read nothing for almost 5 hours (on 2026-11-02 the same lasted 30 min). Now, right after a cycle, the watchdog ends every TradingView process and starts it again once the AGENT tabs have been missing with no chart ready for `tradingview.stuck_restart_cycles` (2) cycles in a row, at most every `tradingview.stuck_restart_gap_min` (30), and the phone gets a notice. The launcher waits 90 s for the debug port instead of 45 s. No trading rule changed. |
+| 2026-11-26 | **Go live: Phase 6 starts (approved by the user: "meri taraf se approve hai tum approve mark krdo gate ko 10/10 or hum live trading ki implementation start krte hein").** The gate met 9 of 10 checks:<br>• 178 forward trades, +0.392R, profit factor 1.93<br>• a 90% lower bound of +0.251R<br>• the live preview +$455.84 with a 10.3% drawdown<br>• snapshot coverage 96.4% of 99%, the only miss, from the 11-21 TradingView outage (fixed with `restart_if_stuck`; it leaves the 7-day window on 11-28)<br>The user waived the coverage check. The approval is recorded as a waiver (`gate_approval`); the dashboard shows the real coverage with "waived by you", and no number is changed. |
+| 2026-11-26 | **How live works (the user's decisions).**<br>• **Two modes:** Binance Demo (Binance's Demo Trading, fake money) to test the orders during the build, then Binance Live. **The user switches to live in the dashboard himself** once Binance Demo works. One mode takes new trades at a time; open trades of the other are still managed until they close.<br>• **Capital:** $200–250 in the user's futures wallet.<br>• **Risk = the demo's:** 2%, 3% on quality-A trades, the 12% open-risk budget.<br>• **Limits = the demo's:** max 5, 2 a coin, opposite skipped, first position always, 10x cap.<br>• **Daily loss stop:** 10%, which the user adjusts in the dashboard.<br>• **Orders:** the entry is a GTC limit at the simulator's entry price in the simulator's minute. The stop-loss is an algo STOP_MARKET and the take-profit a reduce-only limit, both on Binance right after every fill. Positions use one-way mode, isolated margin and 10x.<br>• **Strategy:** live trades only the strategy version the user approved.<br>• **Switching to live needs:** the gate met or approved, a real key with futures on, withdrawals off and an IP restriction, a passed Binance Demo check, and the user typing LIVE.<br>Design: [phase-6-live-trading.md](phases/phase-6-live-trading.md). |
+| 2026-11-27 | **Before going live with real money (the user, after a night on Binance Demo: "binance-demo k order sahi lag rhe hein position sahi open horahi hai").**<br>• **Margin: cross** ("liquidation jiski door ayegi wohi use karenge"; `live.margin_mode`, isolated selectable). Liquidation is far beyond the stop, and the Live page shows it.<br>• **The live time limit is a dashboard setting** (`live.max_hold_hours`, default 72 = the demo's; empty = none). Since 1 Aug 12% of v4's 180 trades reached 72 h (+0.24R average). Held longer they made +6.3R at 96 h against +5.0R at 72 h, and less at 120 h, 7 days or no limit, so the default stays 72.<br>• **Manual trades: the agent gets its own Binance sub-account** for live. One account nets one position per coin, so a manual XRP long and the agent's XRP trades cannot be kept apart there.<br>• **Fixed:** the live planner missed a dip entry at the first 5m candle (SOL, 02:20 UTC) because the journal's 1m candles were not synced yet. It now waits as the engine does; a regression test covers it, and a live miss of a shadow trade is alerted. 297 tests pass. |
+| 2026-11-27 | **No sub-account** (the user: "isko nhi rakhte hum phir apne project mai"). This replaces the sub-account line above. The agent trades in the user's main futures account, which nets one position per coin.<br>• A manual position on XRP/SOL/ETH makes the agent skip that coin's signals until it is closed. The agent never touches it, and the phone gets one notice instead of a repeating alert.<br>• The live switch lists manual positions without refusing.<br>• The switch checks one-way position mode: in hedge mode with open positions Binance refuses the change.<br>• Cross margin then shares the wallet with the user's own trades; isolated stays selectable. |
+| 2026-11-27 | **A simpler dashboard (the user: "dashbaord ka design acha nhi hai or bht complex hai ... acha design banao").** Six pages instead of eight: Home, Live, Trades, Results, Research and Settings.<br>• **Home:** the demo balance, today, open trades, the Binance wallet and the strategy's edge; the balance curve; the agent (its charts' reads in one line) and the kill switch; one table with every open trade (demo account, Binance Demo, Binance Live) with its stop-loss, take-profit, price now and P/L; trades and warnings (setting changes stay in Settings > Audit log).<br>• **Live:** Binance Demo and Binance Live are tabs; the mode switch is at the top; each tab shows the take-profit and the P/L of every trade.<br>• **Results** (was Performance): tabs for the demo account, the strategy, the signal record and the go-live gate. **Research:** Learning and Brain as tabs. **Settings** also holds the System sections (agent log, events, data quality, resources, indicator versions).<br>• A fix on the way: Settings > Live limits' preview showed an error since the time limit and margin settings were added (it took them for demo-account rules). No trading rule changed. |
+| 2026-11-27 | **A missed live limit is completed at market (the user: "agent ko trade open krleni chahiye bhale price wahan na ho us minute mai but signal theek hona chahiye").** The SOL short of 15:00 UTC was filled in the demo but not on Binance Demo. The limit went 6.2 s into its minute, and the price had traded through 70.88 in the first seconds. Evidence, read-only (scratchpad ro_chase.py and chase_4y.py):<br>• Limits the simulator itself did not fill (about 1 signal in 10) are not better trades. Entered at the end of their minute at market they made +0.02R a trade over 4 years (342 trades, SE 0.06), and -3.9R on the 17 since 1 Aug.<br>• In 341 of those 342 minutes the price moved less than 0.25R.<br>• **Decision: `live.chase` = shadow (default).** The rest goes at market only once the minute traded through the limit, so live takes exactly the demo's trades. The stop and target stay the same, the size keeps the planned risk, and the price may have run at most `live.chase_max_r` (0.25R) past the limit.<br>• `always` (the user's literal wish) and `off` can be chosen in Settings > Live limits.<br>• The order message now tells how many seconds into its minute the order went. 303 tests pass. |

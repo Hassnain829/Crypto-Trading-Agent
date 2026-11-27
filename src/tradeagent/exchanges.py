@@ -37,23 +37,41 @@ class ExchangeSpec:
     url: str = ""
     balance_params: dict[str, Any] = field(default_factory=dict)  # fetch_balance parameters for the test
     currency: str = "USDT"
+    demo: bool = False  # Binance Demo Trading (fake money): the client talks to demo-fapi.binance.com
 
 
 _KEY = r"^[A-Za-z0-9_\-]{16,128}$"
 EXCHANGES: dict[str, ExchangeSpec] = {
     "binance": ExchangeSpec(
-        key="binance", name="Binance", ccxt_id="binanceusdm", market="USDT-M futures",
+        key="binance", name="Binance (live, real money)", ccxt_id="binanceusdm", market="USDT-M futures",
         fields=(
             CredentialField("apiKey", "API key", "BINANCE_API_KEY", _KEY, "64 letters and digits"),
             CredentialField("secret", "Secret key", "BINANCE_API_SECRET", _KEY, "64 letters and digits; shown only once by Binance"),
         ),
         steps=(
+            "Open the USDT-M Futures account first: a key made before it cannot get the futures permission.",
             "Binance > Profile > API Management > Create API > System generated.",
-            "Enable Reading and Enable Futures. Leave Enable Withdrawals OFF.",
-            "Restrict access to trusted IPs (your PC or VPS address).",
+            "Enable Reading and Enable Futures. Leave Withdrawals, Universal Transfer and Spot & Margin OFF.",
+            "Restrict access to trusted IPs: only this VPS (185.228.92.43). Without it Binance allows reading only.",
             "Copy the API key and the Secret key (the secret is shown only once).",
         ),
         url="https://www.binance.com/en/my/settings/api-management",
+    ),
+    "binance-demo": ExchangeSpec(
+        key="binance-demo", name="Binance Demo Trading (fake money)", ccxt_id="binanceusdm",
+        market="USDT-M futures, Demo Trading",
+        fields=(
+            CredentialField("apiKey", "API key", "BINANCE_DEMO_API_KEY", _KEY, "letters and digits"),
+            CredentialField("secret", "Secret key", "BINANCE_DEMO_API_SECRET", _KEY, "letters and digits; shown only once"),
+        ),
+        steps=(
+            "Binance website > switch to Demo Trading (the top bar then shows 'Back to Live').",
+            "Profile > Demo Trading API > Create API (it trades the demo wallet's test USDT only).",
+            "Copy the API key and the Secret key.",
+            "The agent tests every live order on it first (Live page > Binance Demo).",
+        ),
+        url="https://demo.binance.com/en/my/settings/api-management",
+        demo=True,
     ),
     "bitget": ExchangeSpec(
         key="bitget", name="Bitget", ccxt_id="bitget", market="USDT-M futures", options={"defaultType": "swap"},
@@ -169,6 +187,8 @@ def test_connection(exchange: str, values: dict[str, str | None]) -> tuple[bool,
         return False, "Keys are missing"
     client = getattr(ccxt, spec.ccxt_id)({**{k: v for k, v in values.items()}, "enableRateLimit": True,
                                           "timeout": 15000, "options": dict(spec.options)})
+    if spec.demo:
+        client.enable_demo_trading(True)
     try:
         balance = client.fetch_balance(dict(spec.balance_params))
     except ccxt.AuthenticationError as exc:

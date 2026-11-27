@@ -215,6 +215,38 @@ class LiveAccountConfig(PaperAccountConfig):
     exchange: str | None = None  # older settings files; live orders go to the trading venue (exchange.venue)
 
 
+class LiveConfig(_Section):
+    """How the live trader works (Phase 6, live/; docs/phases/phase-6-live-trading.md). The account rules are
+    live_account; the mode (off / Binance Demo / Binance Live) is switched in the dashboard, never in this file."""
+
+    entry_delay_s: float = Field(default=1.5, ge=0.5, le=10)  # after a 5m close: sync the newest candles, then decide
+    late_entry_s: float = Field(default=20, ge=5, le=55)  # no entry order later than this into the entry minute
+    poll_entry_s: float = Field(default=1.5, ge=0.5, le=10)  # how often a working entry order is read
+    poll_open_s: float = Field(default=5, ge=1, le=60)  # how often the orders of open trades are read
+    reconcile_s: float = Field(default=60, ge=10, le=600)  # positions and orders compared with the records
+    incident_pause_min: float = Field(default=30, ge=1, le=1440)  # no new entries after Binance refused an order
+    data_stale_min: float = Field(default=6, ge=5, le=60)  # no new entries when the agent's last cycle is older
+    max_clock_offset_ms: int = Field(default=1000, ge=100)  # no new entries when this computer's clock is further off
+    min_live_balance: float = Field(default=50, ge=0)  # USDT the futures wallet needs before switching to live
+    demo_check_days: float = Field(default=7, ge=0)  # switching to live needs a passed Binance Demo check this recent (0 = not needed)
+    unreachable_alert_min: float = Field(default=5, ge=1)  # alert when Binance cannot be reached this long with open trades
+    # A live trade still open after this many hours is closed at market. 72 = the simulator's limit (shadow.max_hold_hours),
+    # so live equals the demo; None = no limit. 2026-11-27 (the user wants to set it): since 1 Aug 12% of v4's trades
+    # reached 72 h; held longer they made about the same (96 h) or less (120 h, 7 days, no limit).
+    max_hold_hours: int | None = Field(default=72, ge=1, le=24 * 30)
+    # Binance margin mode of the agent's coins. cross: the whole futures wallet backs each position, so liquidation is
+    # far beyond the stop (the user, 2026-11-27: "liquidation jiski door ayegi wohi use karenge"); with the agent in its
+    # own sub-account that wallet is only the agent's capital. isolated: each position's margin alone (notional / 10x).
+    margin_mode: Literal["cross", "isolated"] = "cross"
+    # An entry limit that has not filled when its minute traded through it goes at market for the rest, so live takes
+    # the trade the demo and the shadow book count as filled (2026-11-27: the SOL short's limit reached Binance 6 s into
+    # its minute, after the price had traded through 70.88, and missed). "always": also at the end of a minute that never
+    # traded through the limit (the user's wish; the shadow book misses those: over 4 years +0.02R a trade, since 1 Aug
+    # -3.9R on 17). "off": never. The stop and target stay the planned prices; the size keeps the planned risk.
+    chase: Literal["off", "shadow", "always"] = "shadow"
+    chase_max_r: float = Field(default=0.25, ge=0, le=1)  # no chase once the price ran this share of the risk past the limit
+
+
 class ResearchConfig(_Section):
     enabled: bool = False  # the daily Claude research run (Phase 5)
     daily_time_utc: str = Field(default="06:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -287,8 +319,10 @@ class JournalConfig(_Section):
 
 
 class Secrets(BaseModel):
-    binance_api_key: SecretStr | None = None
+    binance_api_key: SecretStr | None = None  # Binance Live (real money; Phase 6)
     binance_api_secret: SecretStr | None = None
+    binance_demo_api_key: SecretStr | None = None  # Binance Demo Trading (fake money; demo-fapi.binance.com)
+    binance_demo_api_secret: SecretStr | None = None
     bitget_api_key: SecretStr | None = None
     bitget_api_secret: SecretStr | None = None
     bitget_api_passphrase: SecretStr | None = None
@@ -317,6 +351,7 @@ class Settings(_Section):
     live_account: LiveAccountConfig = Field(default_factory=lambda: LiveAccountConfig(
         starting_balance=150, risk_per_trade=0.02, max_positions=2, max_positions_per_coin=1,
         daily_loss_stop=0.10, leverage_cap=10))
+    live: LiveConfig = Field(default_factory=LiveConfig)
     goal: GoalConfig
     quality: QualityConfig = Field(default_factory=QualityConfig)
     research: ResearchConfig = Field(default_factory=ResearchConfig)

@@ -7,8 +7,8 @@ The agent keeps three separate records. Each one answers a different question.
 | Book | Question it answers | Limits |
 |---|---|---|
 | Exploration | "What happens if we take every signal?" This is the training data. | None. Unlimited trades, no daily stop, no drawdown stop. It never pauses. |
-| Paper account (demo) | "What would my money do if every baseline signal were traded?" | $150 start and 2% risk per trade, each position sized down to the free margin at 10x. Since 2026-10-03 there are no position limits and no daily stop (the user's choice). |
-| Live | Real money on Binance (Phase 6) | The same entries and exits as the paper account. The limits (max positions, daily loss stop 10–12%) are set in the dashboard before going live. |
+| Paper account (demo) | "What would my money do if every baseline signal were traded?" | $150 start (2026-10-04). 2% risk per trade, 3% on quality-A trades, the 12% open-risk budget, max 5 open and 2 a coin, an opposite signal skipped, no daily stop. Each position is sized down to the free margin at 10x. |
+| Live | Real money on Binance (Phase 6, approved 2026-11-26) | The same entries and exits as the paper account, and the same risk and limits. Added: a 10% daily loss stop (open losses included, editable in the dashboard), stops and targets as orders on Binance, and a check of every live trade against the shadow trade of the same signal. Tested first on Binance Demo Trading. |
 
 **Why losses never slow down training:** the paper account and live trading are separate ledgers on top of the same signals. Limits and pauses there never stop exploration from trading and recording. Goals and failure flags are used to decide things (promotion, go-live). They never stop data collection.
 
@@ -55,6 +55,10 @@ Live trading can start only when all of these are true. They are counted from th
 | Explainability | Every trade has its indicator snapshot and reason recorded |
 
 When all checks pass, the dashboard shows "Gate met". You still decide. The gate never turns live trading on by itself.
+
+**Your approval (since 2026-11-26).** You can approve going live while a check still misses. The approval is recorded with the checks it waives, and the dashboard keeps showing their real values marked "waived by you".
+
+On 2026-11-26 you approved at 9 of 10. The miss was snapshot coverage, 96.4% after the 11-21 TradingView outage. Switching to live needs the gate met or approved, plus the conditions in [phase 6](phases/phase-6-live-trading.md#7-modes-ledgers-and-approvals).
 
 Why the sample is the shadow trades: the paper account takes only about 2 of the ~6 daily signals because of its position limits, so 150 paper trades would take about 70 days. The shadow trades follow the same rules and fills, so they test the strategy faster (decided 2026-10-03: 100 trades in about 16–17 days). The paper account still shows what the money would have done.
 

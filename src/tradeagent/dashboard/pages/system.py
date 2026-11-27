@@ -1,29 +1,12 @@
-"""System: logs, events, data quality, machine resources and indicator settings versions."""
+"""The System sections of Settings: the agent log, events, data quality, machine resources and indicator settings
+versions."""
 
 from __future__ import annotations
 
 from nicegui import ui
 
 from tradeagent.dashboard.data import Store
-from tradeagent.dashboard.widgets import (card, chart, column, empty, lazy_tab_panels, line_options, palette, set_rows,
-                                          tab_shown, tz_label, when)
-
-
-def build(store: Store) -> None:
-    with ui.column().classes("gap-1"):
-        ui.label("System").classes("page-title")
-        ui.label("What the agent is doing under the hood: its log, warnings, how complete the data is, and the machine.").classes(
-            "page-intro")
-    with ui.tabs().props("align=left dense").classes("w-full") as tabs:
-        t_logs, t_events, t_quality = ui.tab("Agent log", icon="terminal"), ui.tab("Events", icon="notifications"), ui.tab(
-            "Data quality", icon="fact_check")
-        t_res, t_ind = ui.tab("Resources", icon="memory"), ui.tab("Indicator settings", icon="tune")
-    # Each tab is built when first opened, and its timer works only while it is shown.
-    lazy_tab_panels(tabs, [(t_logs, lambda: logs_panel(store, tab_shown(tabs, t_logs)), "p-0"),
-                           (t_events, lambda: events_panel(store, tab_shown(tabs, t_events)), "p-0"),
-                           (t_quality, lambda: quality_panel(store), "p-0 gap-4"),
-                           (t_res, lambda: resources_panel(store), "p-0"),
-                           (t_ind, lambda: indicators_panel(store), "p-0")], t_logs)
+from tradeagent.dashboard.widgets import card, chart, column, empty, line_options, palette, set_rows, tz_label, when
 
 
 def logs_panel(store: Store, visible=lambda: True) -> None:

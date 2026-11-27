@@ -67,18 +67,46 @@ FIELDS: tuple[EditableField, ...] = (
                   "field), until a new high. Empty = off."),
     EditableField("paper_account.brake_factor", "Risk under the brake", "percent",
                   "Share of the normal risk while the drawdown brake is on (50% = half)."),
-    EditableField("live_account.starting_balance", "Live balance", "money", "Balance the live preview starts with."),
+    EditableField("live_account.starting_balance", "Live balance", "money",
+                  "Balance the live preview starts with. Live trades size from Binance's real wallet balance."),
     EditableField("live_account.symbols", "Coins traded live", "coins", "Live trading (and the live preview) uses only these coins."),
     EditableField("live_account.risk_per_trade", "Risk per trade", "percent"),
+    EditableField("live_account.risk_tier_a", "Risk on quality-A trades", "optpercent",
+                  "Empty = the risk per trade for every trade. 2026-11-26: 3%, the same as the demo."),
     EditableField("live_account.max_open_risk", "Max open risk", "optpercent",
                   "Open positions together lose at most this share at their stops; bigger trades are made smaller."),
     EditableField("live_account.leverage_cap", "Leverage cap", "float"),
     EditableField("live_account.max_positions", "Max open positions", "optint", "Empty = no limit."),
     EditableField("live_account.max_positions_per_coin", "Max positions per coin", "optint", "Empty = no limit."),
-    EditableField("live_account.daily_loss_stop", "Daily loss stop", "optpercent", "Empty = off."),
-    EditableField("live_account.allow_opposite", "Allow long and short on one coin", "bool"),
+    EditableField("live_account.daily_loss_stop", "Daily loss stop", "optpercent",
+                  "Stops new live entries for the rest of the UTC day once the day's loss (open losses included) "
+                  "reaches this share of the day's starting balance. Empty = off."),
+    EditableField("live_account.allow_opposite", "Allow long and short on one coin", "bool",
+                  "Live always skips them: Binance's one-way mode holds one side per coin. This affects the live preview only."),
     EditableField("live_account.first_position_always", "First position per coin always allowed", "bool"),
     EditableField("live_account.drawdown_brake", "Drawdown brake", "optpercent", "Empty = off."),
+    EditableField("live.max_hold_hours", "Close live trades after (hours)", "optint",
+                  "A live trade still open this long is closed at market. 72 = the demo's limit, so live equals the "
+                  "demo. Since 1 Aug 12% of the trades reached 72 h; held longer they made about the same (96 h) or "
+                  "less (120 h and more). Empty = no limit."),
+    EditableField("live.margin_mode", "Margin mode", "select",
+                  "Cross: the whole futures wallet backs each position, so liquidation is far beyond the stop (your "
+                  "manual trades share that wallet). Isolated: each position's own margin (notional / leverage cap). "
+                  "Changes apply to a coin's next trade when it has no open position.",
+                  choices=("cross", "isolated"),
+                  labels=(("cross", "Cross: liquidation farthest"), ("isolated", "Isolated: per position"))),
+    EditableField("live.chase", "Complete a missed entry at market", "select",
+                  "The entry is a limit at its minute's open. Like the demo: when that minute traded through the limit "
+                  "but Binance did not fill it (the order reaches Binance a few seconds after the minute opens), the "
+                  "rest goes at market with the same stop and target. Always: also when the minute never traded "
+                  "through it (the demo skips those; over 4 years they made +0.02R a trade, since 1 Aug -3.9R on 17). "
+                  "Off: a missed limit stays missed.",
+                  choices=("shadow", "always", "off"),
+                  labels=(("shadow", "Like the demo (recommended)"), ("always", "Always"), ("off", "Off"))),
+    EditableField("live.chase_max_r", "Completion limit (R)", "float",
+                  "No market completion once the price ran further than this share of the stop distance past the "
+                  "limit. Over 4 years the price moved less than 0.25R in 341 of the 342 entry minutes whose limit missed.",
+                  step=0.05),
     EditableField("live_account.brake_factor", "Risk under the brake", "percent"),
     EditableField("costs.maker_fee", "Maker fee", "percent", "Limit orders.", live=False, step=0.001),
     EditableField("costs.taker_fee", "Taker fee", "percent", "Market orders and stops.", live=False, step=0.001),
@@ -152,7 +180,7 @@ FIELDS: tuple[EditableField, ...] = (
 BY_PATH = {f.path: f for f in FIELDS}
 GROUPS = {
     _ACCOUNT: [f for f in FIELDS if f.path.startswith("paper_account.")],
-    _LIVE: [f for f in FIELDS if f.path.startswith("live_account.")],
+    _LIVE: [f for f in FIELDS if f.path.startswith(("live_account.", "live."))],
     "Costs (apply when the agent restarts)": [f for f in FIELDS if f.path.startswith("costs.")],
     "Go-live gate": [f for f in FIELDS if f.path.startswith("goal.")],
     "Quality tier A (the demo risks 'Risk on quality-A trades' on these)": [f for f in FIELDS if f.path.startswith("quality.")],

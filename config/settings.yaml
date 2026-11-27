@@ -75,8 +75,9 @@ paper_account:                   # demo account: one decision per coin (the user
   symbols: [XRP, SOL, ETH]       # v3.1 (2026-10-04): the coins the demo trades
 
 live_account:                    # limits for live trading (Phase 6); edit them in the dashboard before going live
-  starting_balance: 150
+  starting_balance: 200          # 2026-11-26: the user funds $200-250; live sizes from Binance's real balance, this is for the live preview
   risk_per_trade: 0.02
+  risk_tier_a: 0.03              # 2026-11-26 (the user): the same risk as the demo, 3% on quality-A trades
   max_positions: 5               # 2026-10-24: the demo's rules, so the live preview judges the same trading
   max_positions_per_coin: 2
   allow_opposite: false
@@ -85,6 +86,19 @@ live_account:                    # limits for live trading (Phase 6); edit them 
   daily_loss_stop: 0.10          # 10% of the day's starting balance
   leverage_cap: 10
   symbols: [XRP, SOL, ETH]       # coins traded live (v3.1)
+
+live:                            # the live trader (Phase 6, live/); the mode (off / Binance Demo / Binance Live) is switched in the dashboard
+  entry_delay_s: 1.5             # after a 5m close: sync that coin's newest candles, then decide a dip entry
+  late_entry_s: 20               # no entry order later than this into the entry minute (it goes at about +2 s)
+  poll_open_s: 5                 # the orders of open trades are read this often (a filled target cancels the stop)
+  reconcile_s: 60                # Binance's positions and orders compared with the records
+  incident_pause_min: 30         # no new entries this long after Binance refused an order for a reason not ours to fix
+  min_live_balance: 50           # USDT the futures wallet needs before the dashboard switches to live
+  demo_check_days: 7             # switching to live needs a passed Binance Demo check (tradeagent live check) this recent
+  max_hold_hours: 72             # a live trade open this long is closed at market (72 = the demo's limit; empty = none)
+  margin_mode: cross             # cross: liquidation far beyond the stop (the user, 2026-11-27); isolated: per position
+  chase: shadow                  # a limit the minute traded through but Binance did not fill goes at market (always / off)
+  chase_max_r: 0.25              # ...unless the price ran more than this share of the risk past the limit
 
 learning:                        # how experiments are judged (Phase 5; editable in the dashboard)
   min_trades: 100                # closed trades of challenger and baseline in the same period

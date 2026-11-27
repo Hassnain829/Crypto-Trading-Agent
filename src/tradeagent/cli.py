@@ -39,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     dash.add_argument("--port", type=int, default=8080)
     dash.add_argument("--no-browser", action="store_true", help="do not open a browser window")
     dash.add_argument("--no-agent", action="store_true",
-                      help="do not start the agent or restart it after a crash (the Overview buttons still work)")
+                      help="do not start the agent or restart it after a crash (the Home page's buttons still work)")
     commands.add_parser("market-sync", help="sync the trading venue's candles, funding and market info now")
     commands.add_parser("venues", help="list the trading venues, who may use them and their fees")
     vr = commands.add_parser("venue-replay", help="replay the stored signals with another venue's prices (on a copy)")
@@ -116,7 +116,24 @@ def main(argv: list[str] | None = None) -> int:
     flow_cmd.add_parser("run", help="record until the agent stops (the agent's job)")
     flow_cmd.add_parser("status", help="what the recorder has stored")
 
+    live = commands.add_parser("live", help="live trading on Binance (Phase 6): status, the Binance Demo check, mode")
+    live_cmd = live.add_subparsers(dest="action", required=True)
+    live_cmd.add_parser("status", help="mode, wallets, open live trades and their orders, recent decisions")
+    lc = live_cmd.add_parser("check", help="test every order type on Binance Demo Trading (fake money, about a minute)")
+    lc.add_argument("--coin", default="XRP")
+    lcmp = live_cmd.add_parser("compare", help="Binance's positions and orders next to the records (read-only)")
+    lcmp.add_argument("--env", choices=["demo", "live"], default="demo")
+    lm = live_cmd.add_parser("mode", help="show the mode, or switch between off and Binance Demo (live: the dashboard)")
+    lm.add_argument("mode", nargs="?", choices=["off", "demo"])
+    la = live_cmd.add_parser("approve-gate", help="record your go-live approval, naming the gate checks you waive")
+    la.add_argument("--waive", action="append", help="a gate check's name (repeatable)")
+    la.add_argument("--note", required=True)
+
     args = parser.parse_args(argv)
+    if args.command == "live":
+        from tradeagent.live import commands as live_commands
+
+        return live_commands.run(args)
     if args.command == "brain":
         from tradeagent.brain import commands as brain_commands
 

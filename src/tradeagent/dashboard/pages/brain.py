@@ -16,9 +16,11 @@ TF_ORDER = ("1d", "4h", "1h", "15m")
 CATEGORY = {"robust": "robust", "now": "works now", "before": "worked before", "": ""}
 
 
-def build(store: Store) -> None:
-    with ui.column().classes("gap-1"):
+def build(store: Store, header: bool = True) -> None:
+    """The Brain tab of Research (header=False there)."""
+    if header:
         ui.label("Brain").classes("page-title")
+    with ui.column().classes("gap-1"):
         ui.label("The agent's own chart reading on 1d, 4h, 1h and 15m, from its Binance candles: market structure, order "
                  "blocks and gaps, liquidity, candle formations, chart patterns and indicator methods. Every setup it "
                  "sees (a trigger on a lower timeframe at a place on a higher one) is recorded as a paper trade, and the "

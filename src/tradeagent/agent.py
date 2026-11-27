@@ -63,6 +63,11 @@ class Agent:
         self._trades_told = now_ms()  # demo decisions written after this are sent as messages
         self.commands = alerts.CommandListener(settings, self._status_now)  # 'status' written in the ntfy app
         self._price_client: Any = None  # live prices for the status answer (used only in the listener's thread)
+        from tradeagent.live.trader import LiveTrader
+
+        # Phase 6: real orders on Binance Demo / Live, in its own thread with its own journal connection and clients;
+        # it does nothing while the live mode is off and no live trade is open.
+        self.live = LiveTrader(settings, alerter=self.alerter, now_ms=self.reader.clock.now_ms)
 
     @property
     def client(self) -> Any:
@@ -143,6 +148,10 @@ class Agent:
 
     async def _after_cycle(self, boundary_s: int, snaps: list[Snapshot]) -> None:
         started = time.monotonic()
+        self.live.snapshots_ready(boundary_s * 1000)  # entries that need this close's snapshots can be decided now
+        if not self.live.alive():
+            log_event(self.conn, "ERROR", "live", "the live trader's thread had stopped: started again")
+            self.live.start()
         counts = self.shadow_step()
         message = (
             f"shadow: {counts['candles']} candles, {counts['triggers']} triggers, "
@@ -230,7 +239,8 @@ class Agent:
         if not hours or boundary_s % (hours * 3600):
             return
         try:
-            if self.conn.execute("SELECT 1 FROM account_trades WHERE account = 'paper' AND status = 'open' LIMIT 1").fetchone():
+            if self.conn.execute("SELECT 1 FROM account_trades WHERE account = 'paper' AND status = 'open' LIMIT 1").fetchone() \
+                    or self.conn.execute("SELECT 1 FROM live_trades WHERE status IN ('entering', 'open') LIMIT 1").fetchone():
                 self.alerter.notice(alerts.status_text(self.conn, self.settings), tags="clipboard")
         except Exception as exc:  # a convenience: never break the cycle
             log.warning("status message failed: %s", exc)
@@ -245,7 +255,8 @@ class Agent:
         try:
             prices = {}
             for (symbol,) in conn.execute(
-                    "SELECT DISTINCT symbol FROM account_trades WHERE account = 'paper' AND status = 'open'").fetchall():
+                    "SELECT DISTINCT symbol FROM account_trades WHERE account = 'paper' AND status = 'open'"
+                    " UNION SELECT DISTINCT symbol FROM live_trades WHERE status IN ('entering', 'open')").fetchall():
                 try:
                     if self._price_client is None:
                         self._price_client = market_data(self.settings)
@@ -285,6 +296,7 @@ class Agent:
         stop = stop or asyncio.Event()
         watcher = asyncio.create_task(self._watch_stop_requests(stop, started_at))
         self.commands.start()
+        self.live.start()  # first it reconciles with Binance (when a mode is on or a live trade is open)
         try:
             try:
                 await self._hourly()  # market info first: the paper account sizes orders with the step sizes
@@ -296,4 +308,5 @@ class Agent:
             await self.reader.run(stop=stop, max_cycles=max_cycles, after_cycle=self._after_cycle, hourly=self._hourly)
         finally:
             watcher.cancel()
+            await asyncio.to_thread(self.live.stop)  # open live trades keep their stop and target on Binance
         log.info("agent stopped")

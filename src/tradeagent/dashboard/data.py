@@ -293,6 +293,11 @@ class Store:
         state = self.conn.execute("SELECT * FROM account_state WHERE account = ?", (ACCOUNT,)).fetchone()
         balance = state["balance"] if state else rules.starting_balance
         positions = AccountEngine(settings, self.conn).mark_to_market()
+        if positions:  # the take-profit lives on the shadow trade the position follows
+            ids = [pos["trade_id"] for pos in positions]
+            targets = dict(self.conn.execute(f"SELECT id, target FROM trades WHERE id IN ({','.join('?' * len(ids))})",
+                                             ids).fetchall())
+            positions = [{**pos, "target": targets.get(pos["trade_id"])} for pos in positions]
         unrealized = sum(p["unrealized_usd"] for p in positions)
         today = day_start(now_ms())
         realized_today = self.one("SELECT coalesce(sum(pnl_usd), 0) FROM account_trades WHERE account = ? AND status = 'closed'"
@@ -461,9 +466,15 @@ class Store:
                         " ORDER BY ts DESC LIMIT ?", (limit,)):
             items.append({"ts": r["ts"], "kind": r["level"].lower(), "icon": "warning" if r["level"] == "WARNING" else "error",
                           "text": f"{r['source']}: {r['message']}"})
-        for r in self.q("SELECT ts, key, old_json, new_json FROM settings_audit ORDER BY id DESC LIMIT 10"):
-            items.append({"ts": r["ts"], "kind": "setting", "icon": "tune",
-                          "text": f"Setting {r['key']}: {r['old_json']} → {r['new_json']}"})
+        names = {"demo": "Binance Demo", "live": "Binance Live"}
+        for r in self.q("SELECT * FROM live_trades WHERE status IN ('open', 'closed') ORDER BY id DESC LIMIT ?", (limit,)):
+            name = names.get(r["env"], r["env"])
+            items.append({"ts": r["entry_time"], "kind": "open", "icon": "login",
+                          "text": f"{name} {r['side']} {r['symbol']} {r['timeframe']} opened at {r['entry_fill'] or 0:g}"})
+            if r["status"] == "closed" and r["pnl_usd"] is not None:
+                items.append({"ts": r["exit_time"], "kind": "win" if r["pnl_usd"] > 0 else "loss", "icon": "logout",
+                              "text": f"{name} {r['symbol']} {r['timeframe']} closed ({r['exit_reason']}): "
+                                      f"{r['r_net'] or 0:+.2f}R, {r['pnl_usd']:+.2f} USDT"})
         return sorted(items, key=lambda i: i["ts"] or 0, reverse=True)[:limit]
 
     # ---- trades ------------------------------------------------------------------------------
@@ -736,3 +747,51 @@ class Store:
             finally:
                 conn.close()
         return self.cached(f"brain_scores:{pair}:{category}:{side}:{min_n}:{search}:{order}", 60, build)
+
+    # ---- live trading (Phase 6) ----------------------------------------------------------------
+    def live(self) -> dict[str, Any]:
+        """Both environments: state, open trades with their orders on Binance, decisions, the last Binance Demo check."""
+        from tradeagent.live.report import report
+
+        return self.cached("live", 5, lambda: report(self.conn))
+
+    def live_mode(self) -> str:
+        from tradeagent.live.store import get_mode
+
+        return get_mode(self.conn)
+
+    def set_live_mode(self, mode: str) -> None:
+        """off, demo or live: where new live trades go. Switching on approves the current strategy version for live."""
+        from tradeagent.live.store import set_live_approval, set_mode
+
+        if mode in ("demo", "live"):
+            row = self.conn.execute("SELECT id, params_hash FROM variants WHERE role = 'baseline'").fetchone()
+            if row is None:
+                raise ValueError("there is no baseline strategy yet")
+            if mode == "live":
+                set_live_approval(self.conn, row["id"], row["params_hash"], "dashboard")
+        set_mode(self.conn, mode, "dashboard")
+        self.invalidate()
+
+    def live_approval_needed(self) -> dict[str, Any] | None:
+        """The current baseline when live has approved another version (None when nothing waits)."""
+        from tradeagent.live.store import get_live_approval
+
+        row = self.conn.execute("SELECT id, params_hash FROM variants WHERE role = 'baseline'").fetchone()
+        approval = get_live_approval(self.conn)
+        if row is None or approval is None or approval.get("params_hash") == row["params_hash"]:
+            return None
+        return {"variant_id": row["id"], "approved": approval.get("variant_id")}
+
+    def approve_strategy_for_live(self) -> None:
+        from tradeagent.live.store import set_live_approval
+
+        row = self.conn.execute("SELECT id, params_hash FROM variants WHERE role = 'baseline'").fetchone()
+        if row is not None:
+            set_live_approval(self.conn, row["id"], row["params_hash"], "dashboard")
+            self.invalidate()
+
+    def live_checklist(self, probe: dict[str, Any] | None) -> list[dict[str, Any]]:
+        from tradeagent.live.report import switch_checklist
+
+        return switch_checklist(self.conn, self.settings, self.gate(), probe)

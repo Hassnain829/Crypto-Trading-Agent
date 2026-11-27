@@ -22,13 +22,13 @@ def period_start(period: str) -> int | None:
 def build(store: Store) -> None:
     with ui.column().classes("gap-1"):
         ui.label("Trades").classes("page-title")
-        ui.label("Every trade with the indicator values that triggered it. Click a row for the details.").classes("page-intro")
+        ui.label("Every trade with the indicator values that triggered it. Click a row for the details. Binance trades "
+                 "are on the Live page.").classes("page-intro")
 
     choices = store.choices()
-    with ui.tabs().classes("w-full").props("align=left dense") as tabs:
+    with ui.tabs().classes("w-full page-tabs").props("align=left inline-label no-caps") as tabs:
         tab_paper = ui.tab("Demo account", icon="account_balance_wallet")
         tab_shadow = ui.tab("Shadow book (all variants)", icon="science")
-        ui.tab("Live", icon="bolt").props("disable").tooltip("Phase 6")
 
     # The shadow book (up to 500 rows) is built only when its tab is opened, and each tab refreshes only while shown.
     lazy_tab_panels(tabs, [(tab_paper, lambda: paper_view(store, choices, tab_shown(tabs, tab_paper)), "p-0 gap-3"),

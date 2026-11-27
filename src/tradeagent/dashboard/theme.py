@@ -32,19 +32,36 @@ def css(mode: str) -> str:
     :root {{ --page: {p['page']}; --surface: {p['surface']}; --surface-2: {p['surface_2']}; --border: {p['border']};
              --text: {p['text']}; --text-2: {p['text_2']}; --muted: {p['muted']}; --accent: {p['accent']};
              --profit: {p['profit']}; --loss: {p['loss']}; --grid: {p['grid']}; }}
-    body {{ background: var(--page); color: var(--text); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }}
+    body {{ background: var(--page); color: var(--text); font-size: 14px;
+            font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }}
     .q-page, .nicegui-content {{ background: var(--page); }}
-    .nicegui-content {{ padding: 20px 24px 40px; gap: 16px; }}
+    .nicegui-content {{ padding: 24px 28px 48px; gap: 18px; }}
     .q-header {{ background: var(--surface) !important; color: var(--text) !important; border-bottom: 1px solid var(--border); }}
     .q-drawer {{ background: var(--surface) !important; border-right: 1px solid var(--border); }}
-    .card {{ background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: none; padding: 16px 18px; }}
-    .card-title {{ font-size: 13px; font-weight: 600; color: var(--text-2); text-transform: uppercase; letter-spacing: .04em; }}
-    .card-sub {{ font-size: 12px; color: var(--muted); }}
-    .tile-label {{ font-size: 12px; color: var(--text-2); }}
-    .tile-value {{ font-size: 26px; font-weight: 650; line-height: 1.15; color: var(--text); }}
+    .card {{ background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: none; padding: 18px 20px; }}
+    .card-title {{ font-size: 15px; font-weight: 600; color: var(--text); letter-spacing: 0; }}
+    .card-sub {{ font-size: 12.5px; color: var(--muted); line-height: 1.45; }}
+    .section-label {{ font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .07em; }}
+    .tile-label {{ font-size: 12.5px; color: var(--muted); font-weight: 500; }}
+    .tile-value {{ font-size: 26px; font-weight: 700; line-height: 1.15; color: var(--text); letter-spacing: -0.01em; }}
     .tile-sub {{ font-size: 12px; color: var(--muted); }}
-    .page-title {{ font-size: 22px; font-weight: 650; }}
-    .page-intro {{ font-size: 13px; color: var(--text-2); max-width: 900px; }}
+    .page-title {{ font-size: 24px; font-weight: 700; letter-spacing: -0.01em; }}
+    .page-intro {{ font-size: 13.5px; color: var(--text-2); max-width: 900px; line-height: 1.5; }}
+    .segmented {{ display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--surface-2);
+                  border: 1px solid var(--border); }}
+    .seg-btn {{ border-radius: 8px !important; color: var(--text-2) !important; padding: 2px 12px !important; min-height: 32px; }}
+    .seg-btn.seg-on {{ background: var(--accent) !important; color: #fff !important; cursor: default; }}
+    .seg-btn.seg-on.seg-live {{ background: #d03b3b !important; }}
+    .notice {{ border-radius: 10px; padding: 9px 12px; background: rgba(250,178,25,0.09); border: 1px solid rgba(250,178,25,0.35); }}
+    .page-tabs {{ border-bottom: 1px solid var(--border); }}
+    .page-tabs .q-tab {{ min-height: 44px; padding: 0 18px; font-size: 14px; color: var(--text-2); }}
+    .page-tabs .q-tab--active {{ color: var(--text); }}
+    .q-tabs__content .q-tab__indicator {{ height: 3px; border-radius: 3px 3px 0 0; }}
+    .kv-row {{ display: flex; justify-content: space-between; align-items: center; padding: 6px 0;
+               border-bottom: 1px solid var(--border); font-size: 13.5px; }}
+    .kv-row:last-child {{ border-bottom: none; }}
+    .brand-mark {{ width: 30px; height: 30px; border-radius: 9px; background: var(--accent); color: #fff;
+                   display: flex; align-items: center; justify-content: center; }}
     .muted {{ color: var(--muted); }} .text-2 {{ color: var(--text-2); }}
     .profit {{ color: var(--profit) !important; }} .loss {{ color: var(--loss) !important; }}
     .num {{ font-variant-numeric: tabular-nums; }}
@@ -52,14 +69,19 @@ def css(mode: str) -> str:
                  opacity: 0; pointer-events: none; transition: opacity .15s; }}
     #busy-bar.on {{ opacity: 1; animation: busy-run 1.1s ease-in-out infinite; }}
     @keyframes busy-run {{ 0% {{ left: 0; width: 0; }} 50% {{ left: 25%; width: 50%; }} 100% {{ left: 100%; width: 0; }} }}
-    .nav-item {{ border-radius: 8px; margin: 2px 8px; color: var(--text-2); }}
-    .nav-item.active {{ background: var(--surface-2); color: var(--text); font-weight: 600; }}
-    .nav-item:hover {{ background: var(--surface-2); }}
-    .pill {{ display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+    .nav-item {{ border-radius: 10px; margin: 2px 10px; padding: 9px 12px !important; color: var(--text-2); }}
+    .nav-item.active {{ background: rgba(57,135,229,0.14); color: var(--text); font-weight: 600;
+                        box-shadow: inset 3px 0 0 var(--accent); }}
+    .nav-item:hover {{ background: var(--surface-2); color: var(--text); }}
+    .pill {{ display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px;
              font-size: 12px; font-weight: 600; border: 1px solid var(--border); background: var(--surface-2); }}
-    .q-table__container {{ background: var(--surface) !important; border: 1px solid var(--border); border-radius: 12px; box-shadow: none; }}
-    .q-table thead th {{ color: var(--text-2); font-weight: 600; font-size: 12px; }}
+    .q-table__container {{ background: var(--surface) !important; border: 1px solid var(--border); border-radius: 12px;
+                           box-shadow: none; overflow: hidden; }}
+    .card .q-table__container {{ border: none; border-radius: 0; background: transparent !important; }}
+    .q-table thead tr {{ background: var(--surface-2); }}
+    .q-table thead th {{ color: var(--text-2); font-weight: 600; font-size: 12px; text-transform: none; }}
     .q-table tbody td {{ font-variant-numeric: tabular-nums; font-size: 13px; }}
+    .q-table tbody tr:hover {{ background: var(--surface-2); }}
     .q-table tbody tr {{ cursor: pointer; }}
     .q-tab {{ text-transform: none; font-weight: 600; }}
     .q-btn {{ text-transform: none; }}
@@ -86,7 +108,7 @@ def chart_base(mode: str) -> dict[str, Any]:
     return {
         "backgroundColor": "transparent",
         "animation": False,
-        "textStyle": {"fontFamily": "system-ui, -apple-system, Segoe UI, sans-serif", "color": p["text_2"]},
+        "textStyle": {"fontFamily": "Inter, system-ui, -apple-system, Segoe UI, sans-serif", "color": p["text_2"]},
         "grid": {"left": 8, "right": 16, "top": 28, "bottom": 8, "containLabel": True},
         "tooltip": {"trigger": "axis", "backgroundColor": p["surface"], "borderColor": p["axis"],
                     "textStyle": {"color": p["text"], "fontSize": 12}, "axisPointer": {"lineStyle": {"color": p["muted"]}}},
