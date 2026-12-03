@@ -1,0 +1,20 @@
+{
+  "summary": "Pack 06:01 UTC 12-03, baseline v0-d1d9b2. Eight new closed baseline trades since the 12-02 pack: 2 stops (33 -> 35), 4 targets (36 -> 40), 2 timeouts (6 -> 8); the total went +23.8R -> +27.8R. Baseline 83 trades, 53% won, +0.335R a trade, PF 1.73, max DD 9.2R. Short 46 +0.460R against long 37 +0.180R. 00-04 UTC 18 trades -0.339R, but session filters are settled (three baselines failed one half). Stopped trades that first reached +0.5R rose 19 -> 21 of 35 stops, while break-even (1.0R, 1.25R), a time exit and the opposite-signal exit all failed: a partial close at 1.0R with a trail is the one exit shape not yet screened. Confirmation windows 0 and 2 both lost value (late confirmations are good trades), so window 4 is the untested side. No experiment was decided (22 rejected, 4 running, 14 stopped), so no lessons are due. news_filters is still at 24 trades with no new closed trade for about 15 days; kept running, the Fear & Greed [20, 80] rule skipping an extreme market is the filter working, not a fault.",
+  "proposals": [
+    {
+      "name": "exit_hybrid_partial_1r",
+      "change": {"path": "exit.mode", "value": "hybrid"},
+      "hypothesis": "21 of the 35 stopped baseline trades first reached +0.5R, and many of them likely reached +1R before reversing (-36.6R from stops). Break-even rules failed because they cut winners that dip back to entry; a partial close at +1.0R banks part of the move on those reversals while the rest still trails toward bigger targets (40 targets average +1.59R).",
+      "expected": "Fewer full -1R losses and a higher win rate; R per trade up if the banked partials outweigh the smaller full-target winners. Risk: same failure as be_1r if the trail is too tight.",
+      "confidence": 0.25
+    },
+    {
+      "name": "confirm_window_4",
+      "change": {"path": "confirmation.window", "value": 4},
+      "hypothesis": "confirm_0 (+0.204R vs +0.237R) and confirm_window_2 (half 1 +0.097R vs +0.109R) both lost value: the confirmations on candles 2-3 after the trigger are good trades. If late confirmations carry edge, a 4th candle may add more of them and lift the trade count (83 trades in about 100 days, under 1 a day).",
+      "expected": "More trades at a similar R per trade; a pass needs the extra 4th-candle trades to be at least as good as the baseline average.",
+      "confidence": 0.2
+    }
+  ],
+  "lessons": []
+}

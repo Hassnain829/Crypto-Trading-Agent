@@ -18,9 +18,12 @@ from typing import Any
 
 from tradeagent.market.candles import SETTLE_MS, tf_ms
 from tradeagent.setups.config import Variant
-from tradeagent.setups.engine import DIP_SUFFIX, Plan, SetupEngine
+from tradeagent.setups.engine import DIP_NO_CANDLE, DIP_SUFFIX, Plan, SetupEngine
 
 MINUTE_MS = 60_000
+# Binance did not give the open of the entry minute that starts now: the trader asks again for a few seconds
+# (2026-11-30 and 12-01: two dip entries were recorded as missed when one read came back empty).
+NO_PRICE = "no price for the entry minute yet"
 
 
 @dataclass
@@ -131,7 +134,8 @@ def decide(engine: SetupEngine, sig: Signal, boundary_ms: int,
     """What to do with `sig` at the 5m close `boundary_ms`. `minute_open(coin, t)` gives the open of the minute starting
     at t from Binance (also while it is still forming); stored candles are used where they exist.
     - enter: the entry minute starts now; entry_ref is the limit price and target the take-profit
-    - wait: the dip has not come yet (or its candles are not synced)
+    - wait: the dip has not come yet (or its candles are not synced); reason NO_PRICE: the entry minute starts now
+      but Binance has not given its open yet (entry_time is that minute)
     - late: the entry minute was earlier (nobody placed it then)
     - missed: the engine's dip rules say no entry (stop or target reached while waiting, price outside the plan)
     - invalid / filtered: no trade, or a counterfactual (a filter failed)"""
@@ -141,6 +145,8 @@ def decide(engine: SetupEngine, sig: Signal, boundary_ms: int,
     if order_price is None and sig.order_time == boundary_ms:
         order_price = minute_open(sig.symbol, sig.order_time)
     if order_price is None:
+        if sig.order_time == boundary_ms:
+            return Decision(sig, "wait", NO_PRICE, entry_time=sig.order_time)
         return Decision(sig, "wait", "no price at the order time yet")
     plan = engine.plan(v, sig.side, sig.symbol, sig.timeframe, sig.row, sig.values, order_price)
     if plan.problems:
@@ -156,6 +162,8 @@ def decide(engine: SetupEngine, sig: Signal, boundary_ms: int,
             return Decision(sig, "late", f"the entry minute {_hhmm(dip[0])} UTC has passed", plan, dip[0], dip=dip)
         entry_open = minute_open(sig.symbol, dip[0])
         missed = engine.dip_check(v, sig.symbol, plan, dip[0], entry_open)
+        if missed == DIP_NO_CANDLE:  # the minute started seconds ago: its price comes, it is not missing
+            return Decision(sig, "wait", NO_PRICE, plan, dip[0], dip=dip)
         if missed:
             return Decision(sig, "missed", missed, plan, dip[0], dip=dip)
         return Decision(sig, "enter", None, plan, dip[0], entry_open, plan.planned[0], dip)

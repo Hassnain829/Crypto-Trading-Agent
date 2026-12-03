@@ -23,6 +23,7 @@ log = logging.getLogger("tradeagent.live")
 # Binance error codes the trader handles on purpose.
 IMMEDIATE_TRIGGER = -2021  # "Order would immediately trigger." (the price is already beyond the stop)
 REDUCE_ONLY_REJECTED = -2022  # "ReduceOnly Order is rejected." (no position left to reduce)
+WEEK_MS = 7 * 86_400_000  # the longest time range of one userTrades request
 ORDER_NOT_FOUND = (-2013, -2011)  # "Order does not exist." / "Unknown order sent."
 NO_CHANGE = (-4046, -4059)  # "No need to change margin type." / "No need to change position side."
 OUR_FAULT = (-1111, -1013, -4003, -4164, -2019, -4131, -1102, -1106, -1116, -1117, -4014, -4015, REDUCE_ONLY_REJECTED)
@@ -64,6 +65,8 @@ class OrderState:
     actual_order_id: str | None = None  # algo orders: the market order a triggered stop became
     update_time: int | None = None
     raw_status: str | None = None
+    price: float | None = None  # the limit price (orders) or the trigger price (algo orders), as Binance holds it now
+    side: str | None = None  # buy | sell
 
 
 @dataclass
@@ -86,6 +89,7 @@ class Fill:
     realized: float  # Binance's realized PnL of the fill (fees not included)
     time: int
     maker: bool
+    side: str = ""  # buy | sell
 
 
 @dataclass
@@ -131,7 +135,8 @@ def parse_order(raw: dict[str, Any]) -> OrderState:
         client_id=str(raw.get("clientOrderId") or ""), exchange_id=str(raw["orderId"]) if raw.get("orderId") else None,
         status=ORDER_STATUS.get(status, status.lower() or "unknown"), filled_qty=_num(raw.get("executedQty")),
         avg_price=_num(raw.get("avgPrice")) or None, update_time=int(_num(raw.get("updateTime"))) or None,
-        raw_status=status)
+        raw_status=status, price=_num(raw.get("price")) or _num(raw.get("stopPrice")) or None,
+        side=str(raw.get("side") or "").lower() or None)
 
 
 def parse_algo(raw: dict[str, Any]) -> OrderState:
@@ -146,7 +151,15 @@ def parse_algo(raw: dict[str, Any]) -> OrderState:
     return OrderState(
         client_id=str(raw.get("clientAlgoId") or ""), exchange_id=str(raw["algoId"]) if raw.get("algoId") else None,
         status=mapped, filled_qty=_num(raw.get("actualQty")), avg_price=_num(raw.get("actualPrice")) or None,
-        actual_order_id=actual, update_time=int(_num(raw.get("updateTime"))) or None, raw_status=status)
+        actual_order_id=actual, update_time=int(_num(raw.get("updateTime"))) or None, raw_status=status,
+        price=_num(raw.get("triggerPrice")) or _num(raw.get("price")) or None, side=str(raw.get("side") or "").lower() or None)
+
+
+def parse_fill(raw: dict[str, Any]) -> Fill:
+    return Fill(order_id=str(raw.get("orderId")), price=_num(raw.get("price")), qty=_num(raw.get("qty")),
+                fee=_num(raw.get("commission")), fee_asset=str(raw.get("commissionAsset") or "USDT"),
+                realized=_num(raw.get("realizedPnl")), time=int(_num(raw.get("time"))), maker=bool(raw.get("maker")),
+                side=str(raw.get("side") or "").lower())
 
 
 def round_step(value: float, step: float, *, up: bool = False) -> float:
@@ -360,10 +373,20 @@ class BinanceFutures:
 
     def fills(self, symbol: str, order_id: str) -> list[Fill]:
         rows = self._call("fapiPrivateGetUserTrades", {"symbol": symbol, "orderId": order_id}) or []
-        return [Fill(order_id=str(r.get("orderId")), price=_num(r.get("price")), qty=_num(r.get("qty")),
-                     fee=_num(r.get("commission")), fee_asset=str(r.get("commissionAsset") or "USDT"),
-                     realized=_num(r.get("realizedPnl")), time=int(_num(r.get("time"))), maker=bool(r.get("maker")))
-                for r in rows]
+        return [parse_fill(r) for r in rows]
+
+    def trades_since(self, symbol: str, start_ms: int, end_ms: int) -> list[Fill]:
+        """Every fill of the account on `symbol` from start_ms to end_ms, whoever sent the order (the agent, the
+        Binance app, a liquidation). Binance answers at most 7 days per request."""
+        out: list[Fill] = []
+        start = start_ms
+        while start <= end_ms:
+            end = min(start + WEEK_MS - 1, end_ms)
+            rows = self._call("fapiPrivateGetUserTrades", {"symbol": symbol, "startTime": start, "endTime": end,
+                                                           "limit": 1000}) or []
+            out.extend(parse_fill(r) for r in rows)
+            start = end + 1
+        return out
 
     def funding(self, symbol: str, start_ms: int, end_ms: int) -> list[tuple[int, float]]:
         """Funding settled on the position: (time, USDT; negative = paid)."""

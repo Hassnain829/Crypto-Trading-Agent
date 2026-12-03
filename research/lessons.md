@@ -781,3 +781,77 @@ Skipping 00-04 UTC on v4 gains only +0.014R overall (+0.288R vs +0.274R) and fai
   - Liquidations: 1 of 6. Trades after a busy 24 h (the top third of 90 days) did better, +0.12 to +0.15R; as a 3% tier the account test passes narrowly. The liquidation-map "magnet" was wrong: price moved toward the bigger estimated cluster only 48% of the time.
   - Macro: 1 of 7. Trades against the S&P 500's previous-day move did better in both halves and on every coin; as a 3% tier the account test passes, with a deeper half-2 drawdown. Regime, dollar, VIX, the CPI/FOMC/NFP windows and stablecoins fail.
 - **Lesson:** order flow, the order book and the liquidation map, as free data on 15m-12h horizons, do not add to v4 and do not predict by themselves. The two passes are recorded forward (flow_forward.py) and change nothing without the forward record and the user's yes.
+
+## 2026-12-02: sideways markets, the daily range (notes 2026-12-02-sideways-plan.md, sideways_test.py)
+- **The question:** live lost 4 stops in 2 days in the chop after the November fall, and the user asked for a sideways strategy.
+- **Pre-registered, all fail:**
+  - S1/S2/S3: skipping trades when CHOP14 ≥ 61.8, ADX14 < 20 or ER10 < 0.30
+  - L1: the range location
+  - H1: half risk in a range
+  - P1/P2: pauses after losses
+  - R1: a daily-range engine (limits 15% inside the 20-day range, stop 0.25 ATR outside, target the middle)
+- **v4's trades in daily ranges did as well as or better than in trends** (CHOP: +0.07/+0.11/+0.49R vs +0.04/+0.03/+0.30R).
+- ER10 < 0.30 is the only weak spot: flat in H1, but +28R and +21R of winners in H2 and since Aug.
+- **R1 loses** in every window and on BTC (-0.18 / -0.41 / -0.33R).
+- **P1** (no entries 24 h after 3 losses) splits by regime: H1 and since Aug better, H2 $172 vs $477.
+- Do not propose daily-range filters, range mean reversion or loss pauses again. Drawdowns are a matter of risk size: the 4-year account fell 54-63% at 2%/3%.
+
+## 2026-12-03: the Zero Lag band break, and more chop ideas (notes 2026-12-03-zerolag-band-and-chop-plan.md, zerolag_chop_test.py)
+- **The user's rule** ("a red candle closing below the green band turns the market") is the Zero Lag script's own trend flip.
+- **5m-4h:** after a break the price is back inside more often than not (on the break's side after 3 candles: 42-49%, base 50%). On its own it loses: 15m -0.13 to -0.15R over 10,670 breaks; 5m -0.26R.
+- **1D:** trend following. Strong in trending years (2024-26 +8.2% a trade, 2020-22 +19.9%), flat in 2022-24 (PF 1.08). Too few trades since Aug. It belongs in the daily trend engine, not v4.
+- **In v4 all fail:** the exit on an opposite break (15m: H1 account $390 → $73), the aligned tier (worse in H2), and the 1D trend filter (the trades against it made money).
+- **Chop, all fail:**
+  - the 7-day consolidation breakout: since Aug -0.11R, BTC H2 -0.11R
+  - 4h CHOP / Bollinger squeeze / ER12 skips. The squeeze skip is the nearest miss, worse since Aug.
+  - a 1R target or break-even in chop
+- With 12-02, about 15 sideways ideas are tested and none passes. Do not propose HTF/Zero Lag filters, chop skips or chop exits again without a much longer forward record.
+
+## 2026-12-03 (2): range strategies alone and with v4; the volume-confirmed Zero Lag direction (notes 2026-12-03-range-strategies-and-htf-bias-plan.md)
+- **Three range strategies (ADX14 < 20) lose on their own,** and every one makes v4's account worse:
+  - the 4h box: -0.07 / -0.12 / +0.09R
+  - the 1h Bollinger return: -0.24 / -0.30 / -0.50R
+  - 1h RSI 30/70: -0.17 / -0.17 / -0.81R
+- With the 12-02 daily range and the 12-03 consolidation breakout, five range strategies fail on XRP/SOL/ETH. **Do not propose range or mean-reversion engines again without new data.**
+- **The Zero Lag break with high volume (1.5x / 2x the 20-candle mean) as the direction on 4h / 1D fails as v4's filter or sizing.**
+  - v4's trades against that direction were the better ones (+0.08 to +0.09R in H1). The higher-timeframe flip comes after v4's 15m turn.
+  - Volume helps 4h breaks only a little (44-46% vs 40% on their side after 3 candles; still under 50%).
+  - The 1D high-volume break is positive in H2 and on BTC, on 10-24 breaks: a daily-trend-engine idea, not a v4 rule.
+
+## 2026-12-03 (3): a machine-learning win probability for v4's trades (notes 2026-12-03-ml-win-probability-plan.md)
+- **The test:**
+  - logistic regression and gradient boosting on 27 features known at the entry (the trade, the 15m/4h/1D candles, BTC, Fear & Greed, v4's last 10 results)
+  - walk-forward with a 3-day embargo, on 3,267 trades
+  - checks: the account equals 12-02, shuffled labels give 0.50, a canary gives 0.91, and no candle after the entry is used
+- **AUC:** 0.54-0.57 on the history, 0.48-0.51 on the agent's trades since Aug.
+- **Skipping the bottom 30%, or sizing 3/2/1% by the prediction,** helped in 2023-24 for the logistic model but cut the account since Aug from $706 to $285-$482. The trades the model disliked were the best ones (+0.57R).
+- Together with 11-08 (AUC 0.50/0.53) and 11-18 (0.50/0.51), **do not propose ML trade filters or probability sizing again** until the agent has 1,000+ forward trades of its own, or new information.
+
+## 2026-12-03 (4): machine learning, second round: per coin, judged on SL trades and accuracy; the indicators' track records; training on SL trades
+
+- Pre-registered in research/notes/2026-12-03-ml-per-coin-indicators-sl-plan.md (results at the end).
+- 156 combinations: 3 tasks × models × pools × skip levels × coins. Walk-forward with a 3-day embargo, monthly retraining since Aug with the agent's own trades.
+- **2 pass (both XRP, marginal since Aug); shuffled labels pass 0.** No account improves since 1 Aug ($286-$668 vs $735).
+- **In the history the models do find SL-heavy trades,** best on XRP: skipped trades 61-65% SL vs about 48-50% kept, p ≈ 0.001.
+- **Since August the pattern reverses on every coin:** the skipped trades were better in most combinations (7 of 36 vs 20 of 36 shuffled), and SOL's AUC is 0.41-0.44.
+- **Trained only on SL trades (one-class):** AUC ≈ 0.5. SL trades look like winners at the entry.
+- **Each indicator's own buy/sell signals** (Q-Trend, Klinger, Squeeze, Zero Lag) are right 44-56%, about a coin flip. Models on their track records and state never beat v4's rules in all windows.
+- Do not add an ML filter. Retest only with a much larger forward sample or new information.
+
+## 2026-12-03 · exit_hybrid_partial_1r · {"exit":{"mode":"hybrid"}}
+(auto) Rejected on history before any forward trade: expectancy +0.184R is not 0.05R above the baseline's +0.289R; profit factor 1.48 below the baseline's 1.63; half 1: +0.170R, below the baseline's +0.255R; half 2: +0.199R, below the baseline's +0.323R
+
+## 2026-12-03 · confirm_window_4 · {"confirmation":{"window":4}}
+(auto) Rejected on history before any forward trade: expectancy +0.289R is not 0.05R above the baseline's +0.289R
+
+## 2026-12-03 · exit_hybrid_partial_1r · {"exit":{"mode":"hybrid"}}
+A partial close at +1R with a trail on the rest is worse in both halves (+0.170R and +0.199R against +0.255R and +0.323R), PF 1.48 vs 1.63, -0.105R a trade overall. The 21 stops that first reached +0.5R do not make up for it: the trail gives back the 1.5R target's full payout on the winners (40 targets at +1.59R carry the system), the same failure as be_1r and be_125. With break-even, time, opposite-signal and hybrid exits all failing, the fixed 1.5R target is settled on this baseline; do not propose exit.mode hybrid or partial_r tuning again.
+
+## 2026-12-03 · confirm_window_4 · {"confirmation":{"window":4}}
+Confirmation window 4 gives exactly the baseline's +0.289R: no setup confirms on the 4th candle that did not already confirm on candles 1-3, or the extra ones are absent from the history. The window is saturated at 3; with 0 and 2 worse and 4 identical, confirmation.window is settled at 3. Do not propose 4 or 5.
+
+## 2026-12-03 (5): ML with the market trend, and indicator signals judged on 60 candles per timeframe
+- The user's ideas: (A) the model must know the trend; (B) judge each indicator signal on the 60 candles after it, learn from the 60 before, one timeframe at a time. Plan and results: research/notes/2026-12-03-ml-trend-and-60-candles-plan.md.
+- A: the long trend (50/200 days, 30/90 days, regime) of the coin and BTC, signed by side; regime-only training; trend rules. 2 of 60 ML combinations pass (both XRP), shuffled 2 of 60; rules 0 of 9. "With the trend" won since August (XRP +0.54R vs +0.15R) but not in 2023-26 history, so the model learns the opposite lesson. Since August was not one long downtrend: 50-67% of days were in the up regime; the fall came in November.
+- B: each indicator's signals are right about 50% on every timeframe (1d 51.8%, 4h 50.7%, 1h 50.7%, 15m 49.9%). Models: 1d 0/12, 4h 2/12 (XRP only), 1h 0/12, 15m 1/12 (XRP, gaps under 3 points); shuffled 1/48. The v4 bridge (B5): 1/12, XRP only, and it lowers XRP's net R since August (10 winners lost vs 8 SL avoided). The test windows cover 2023-10..2026-12, not only since August.
+- XRP keeps showing a small learnable pattern in every round; SOL and ETH reverse. Build check: BTC daily data stopped at 10-29 until the journal's 5m days were added.

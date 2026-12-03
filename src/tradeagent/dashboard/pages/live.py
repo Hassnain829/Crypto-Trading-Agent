@@ -1,6 +1,8 @@
 """Live: trading on Binance (Phase 6). Two tabs, Binance Demo (fake money) and Binance Live (real money): each shows
 its wallet, the open trades with their stop-loss and take-profit on Binance and the profit or loss now, the closed trades
-next to the demo trade of the same signal, and the signals it skipped. The mode switch sits at the top."""
+next to the demo trade of the same signal, and the signals it skipped. The mode switch sits at the top. Each open trade
+can be closed, or its stop-loss or take-profit moved, from here (2026-12-03): the page writes the request and the live
+trader does it on Binance."""
 
 from __future__ import annotations
 
@@ -15,12 +17,17 @@ from tradeagent.dashboard.data import Store
 from tradeagent.dashboard.theme import STATUS
 from tradeagent.dashboard.widgets import (Section, Tile, card, column, empty, kpi_grid, lazy_expansion, money, pct, rr,
                                           set_rows, signed_slot, status_pill, tz_label, when)
+from tradeagent.journal.db import now_ms
+from tradeagent.live.report import stop_text, target_text, trade_context
+from tradeagent.live.store import COMMAND_MAX_AGE_MS, current_stop
 
 ENV = {"demo": ("Binance Demo", "fake money"), "live": ("Binance Live", "real money")}
 MODES = {"off": ("idle", "Live trading is off"), "demo": ("warning", "Binance Demo is trading (fake money)"),
          "live": ("critical", "Binance Live is trading (real money)")}
 RESULT = {"target": "Take-profit", "stop": "Stop-loss", "timeout": "Time limit", "kill switch": "Kill switch",
-          "protective close": "Protective close", "stop + target": "TP part, then SL"}
+          "protective close": "Protective close", "stop + target": "TP part, then SL",
+          "manual": "Closed on Binance (you)", "dashboard": "Closed by you (dashboard)"}
+DOING = {"close": "closing…", "stop": "moving SL…", "target": "moving TP…"}  # a request the trader has not done yet
 
 
 def _run_check(journal: Path, settings: Any, coin: str) -> tuple[bool, list[str]]:
@@ -40,6 +47,9 @@ def open_rows(env_data: dict[str, Any]) -> list[dict[str, Any]]:
     """The open trades with the price now (Binance's mark price at the last check) and their profit or loss (also
     shown on Home)."""
     held = env_data["state"]["status"].get("positions") or {}
+    fresh = now_ms() - COMMAND_MAX_AGE_MS
+    pending = {c["live_trade_id"]: c["action"] for c in reversed(env_data.get("commands") or [])
+               if c["status"] == "pending" and c["created_at"] >= fresh}
     rows = []
     for t in env_data["active"]:
         pos = held.get(t["symbol"]) or {}
@@ -52,16 +62,23 @@ def open_rows(env_data: dict[str, Any]) -> list[dict[str, Any]]:
         pnl = sign * (mark - entry) * left if mark and entry and left else None
         r = pnl / t["risk_usd"] if pnl is not None and t["risk_usd"] else None
         liq = pos.get("liquidation")
+        user_tp = trade_context(t).get("user_tp")
         rows.append({
             "id": t["id"], "coin": t["symbol"], "tf": t["timeframe"], "side": t["side"].title(),
             "size": f"{left:g} · {money(entry * left)}" if entry and left else "–",
             "entry": f"{entry:g}" if entry else "–",
-            "stop": f"{t['stop']:g} {'✓' if t['stop_on_binance'] else '✗'}",
-            "target": f"{t['target']:g} {'✓' if t['target_on_binance'] else '✗'}",
+            "stop": stop_text(t).removeprefix("SL "),
+            "target": target_text(t).removeprefix("TP "),
             "now": f"{mark:.6g}" if mark else "–",
             "pnl": round(pnl, 2) if pnl is not None else None, "r": round(r, 2) if r is not None else None,
             "liq": f"{liq:.6g}" if liq else "far",
-            "opened": when(t["entry_time"]), "status": "filling" if t["status"] == "entering" else "open",
+            "opened": when(t["entry_time"]),
+            "status": DOING.get(pending.get(t["id"]), "filling" if t["status"] == "entering" else "open"),
+            # for the close / SL / TP dialogs
+            "env": env_data["env"], "side_key": t["side"], "entry_val": entry, "mark_val": mark, "left": left,
+            "risk": t["risk_usd"], "stop_val": current_stop(t),
+            "target_val": user_tp.get("price") if user_tp else t["target"],
+            "can_edit": bool(left > 0 and t["stop_on_binance"]),
         })
     return rows
 
@@ -168,16 +185,42 @@ def env_panel(store: Store, env: str) -> dict[str, Any]:
     notice = Section(ui.column().classes("w-full gap-2"))
 
     with card("Open trades", "Stop-loss and take-profit: ✓ = the order sits on Binance. P/L is at the last check, "
-              "before fees.", classes="w-full"):
+              "before fees. SL / TP move them on Binance; Close closes the trade at market.", classes="w-full"):
         open_table = ui.table(rows=[], row_key="id", columns=[
             column("coin", "Coin"), column("side", "Side"), column("size", "Size"), column("entry", "Entry", "right"),
             column("stop", "Stop-loss", "right"), column("target", "Take-profit", "right"), column("now", "Now", "right"),
             column("pnl", "P/L $", "right"), column("r", "R", "right"), column("liq", "Liquidation", "right"),
             column("opened", f"Opened ({tz_label()})"), column("status", "Status"),
+            column("actions", "", "right", sortable=False),
         ]).classes("w-full").props("flat dense")
         signed_slot(open_table, "pnl")
         signed_slot(open_table, "r", "R")
+        open_table.add_slot("body-cell-actions", """
+            <q-td :props="props" style="white-space:nowrap">
+              <template v-if="props.row.can_edit">
+                <q-btn flat dense size="sm" no-caps label="SL" @click="$parent.$emit('edit_stop', props.row)">
+                  <q-tooltip>Move the stop-loss</q-tooltip></q-btn>
+                <q-btn flat dense size="sm" no-caps label="TP" @click="$parent.$emit('edit_target', props.row)">
+                  <q-tooltip>Move the take-profit</q-tooltip></q-btn>
+              </template>
+              <q-btn flat dense size="sm" no-caps color="negative" label="Close"
+                     @click="$parent.$emit('close_trade', props.row)"><q-tooltip>Close this trade at market</q-tooltip></q-btn>
+            </q-td>""")
         no_open = Section()
+        requests = Section(ui.column().classes("w-full gap-1"))
+
+    def soon() -> None:
+        """A request was sent: show the trader's answer without waiting for the 10-second refresh."""
+        def again() -> None:
+            store.invalidate()
+            data = store.live()
+            refresh(data["envs"][env], data)
+        for delay in (1.5, 4.0):
+            ui.timer(delay, again, once=True)
+
+    open_table.on("edit_stop", lambda e: price_dialog(store, e.args, "stop", soon))
+    open_table.on("edit_target", lambda e: price_dialog(store, e.args, "target", soon))
+    open_table.on("close_trade", lambda e: close_dialog(store, e.args, soon))
 
     with card("Closed trades", "Each with its result on Binance; Demo = the demo account's trade of the same signal",
               classes="w-full"):
@@ -239,6 +282,27 @@ def env_panel(store: Store, env: str) -> dict[str, Any]:
         no_open.show((bool(rows), on), lambda: None if rows else empty(
             f"No open trade. The strategy's next signal trades here automatically." if on
             else f"No open trade. {name} is not switched on.", "inbox"))
+        commands = env_data.get("commands") or []
+        fresh = now_ms() - COMMAND_MAX_AGE_MS
+
+        def requests_view() -> None:
+            if not commands:
+                return
+            ui.label("Your requests in the last hour").classes("muted text-xs pt-2")
+            for c in commands:
+                what = {"close": "close at market", "stop": f"stop-loss to {c['price']:g}" if c["price"] else "stop-loss",
+                        "target": f"take-profit to {c['price']:g}" if c["price"] else "take-profit"}[c["action"]]
+                waiting = c["status"] == "pending" and c["created_at"] >= fresh
+                state, icon = (("warning", "schedule") if waiting else ("good", "check_circle") if c["status"] == "done"
+                               else ("critical", "error"))
+                result = (c["result"] or "" if c["status"] != "pending" else
+                          "waiting for the agent…" if waiting else "not done: the agent did not answer (is it running?)")
+                with ui.row().classes("w-full items-center gap-2 no-wrap"):
+                    ui.icon(icon, size="16px").style(f"color:{STATUS[state]}")
+                    ui.label(f"{when(c['created_at'])} · {c['symbol'] or ''} {(c['side'] or '').lower()}: {what}").classes(
+                        "text-sm")
+                    ui.label(result).classes("muted text-xs")
+        requests.show(tuple((c["id"], c["status"], c["created_at"] >= fresh) for c in commands), requests_view)
         closed, skipped = _closed_rows(env_data)
         set_rows(closed_table, closed)
         closed_table.set_visibility(bool(closed))
@@ -249,6 +313,95 @@ def env_panel(store: Store, env: str) -> dict[str, Any]:
         extra(env_data, all_data)
 
     return {"refresh": refresh}
+
+
+def price_dialog(store: Store, row: dict[str, Any], what: str, after) -> None:
+    """Move one open trade's stop-loss or take-profit. The page checks the price against the last mark price; the
+    trader checks it again against Binance's price before it changes anything."""
+    is_stop = what == "stop"
+    name = "stop-loss" if is_stop else "take-profit"
+    sign = 1 if row["side_key"] == "long" else -1
+    entry, mark, left = row["entry_val"], row["mark_val"], row["left"] or 0
+    current = row["stop_val"] if is_stop else row["target_val"]
+    with ui.dialog() as dialog, ui.card().classes("card gap-3 w-[480px] max-w-[95vw]"):
+        ui.label(f"Move the {name}: {row['coin']} {row['side_key']}").classes("card-title")
+        ui.label(f"Entry {row['entry']} · now {row['now']} · {name} now {f'{current:g}' if current else 'none'}").classes(
+            "text-sm text-2")
+        price = ui.number(f"New {name}", value=current).classes("w-56").props("autofocus")
+        hint = ui.label().classes("text-sm")
+        ui.label(f"The agent places the new {name} on Binance within a second or two and keeps it from then on"
+                 + (": the new stop goes on first, then the old one is cancelled." if is_stop else ".")).classes(
+            "muted text-xs")
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
+            confirm = ui.button(f"Move the {name}").props("unelevated no-caps")
+
+        def problem() -> str | None:
+            p = price.value
+            if not p or p <= 0:
+                return "Type a price."
+            if mark and is_stop and sign * (mark - p) <= 0:
+                return f"A stop-loss must be {'below' if sign > 0 else 'above'} the price now ({mark:.6g})."
+            if mark and not is_stop and sign * (p - mark) <= 0:
+                return f"A take-profit must be {'above' if sign > 0 else 'below'} the price now ({mark:.6g})."
+            return None
+
+        def update() -> None:
+            why = problem()
+            confirm.set_enabled(why is None)
+            if why:
+                hint.set_text(why)
+                hint.classes(replace="text-sm loss")
+                return
+            result = sign * (price.value - entry) * left if entry else None
+            if result is None:
+                hint.set_text("")
+            elif is_stop:
+                hint.set_text(f"If it triggers: about {result:+.2f} USDT before fees"
+                              + (f" (planned risk {row['risk']:.2f} USDT)." if row.get("risk") else "."))
+            else:
+                hint.set_text(f"If it fills: about {result:+.2f} USDT before fees"
+                              + (f" ({result / row['risk']:+.2f}R)." if row.get("risk") else "."))
+            hint.classes(replace="text-sm " + ("profit" if (result or 0) > 0 else "loss" if (result or 0) < 0 else ""))
+        price.on_value_change(lambda _: update())
+        update()
+
+        def go() -> None:
+            if problem():
+                return
+            try:
+                store.live_command(row["env"], row["id"], what, float(price.value))
+            except ValueError as exc:
+                ui.notify(f"Not sent: {exc}", type="negative")
+                return
+            dialog.close()
+            ui.notify(f"Sent: the agent moves the {name} on Binance now", type="positive")
+            after()
+        confirm.on_click(go)
+    dialog.open()
+
+
+def close_dialog(store: Store, row: dict[str, Any], after) -> None:
+    with ui.dialog() as dialog, ui.card().classes("card gap-3 w-[460px] max-w-[95vw]"):
+        ui.label(f"Close {row['coin']} {row['side_key']} at market?").classes("card-title")
+        pnl = row.get("pnl")
+        ui.label(("The entry order is cancelled; what has filled is closed at market." if row["status"] == "filling"
+                  else "The position is closed at market on Binance; its stop-loss and take-profit are cancelled.")
+                 + (f" P/L now about {pnl:+.2f} USDT before fees." if pnl is not None else "")).classes("text-sm")
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
+
+            def go() -> None:
+                try:
+                    store.live_command(row["env"], row["id"], "close")
+                except ValueError as exc:
+                    ui.notify(f"Not sent: {exc}", type="negative")
+                    return
+                dialog.close()
+                ui.notify(f"Sent: the agent closes {row['coin']} now", type="positive")
+                after()
+            ui.button("Close at market", icon="close", on_click=go).props("unelevated no-caps color=negative")
+    dialog.open()
 
 
 def demo_check_card(store: Store):

@@ -76,6 +76,40 @@ def utc_day(ms: int) -> str:
     return time.strftime("%Y-%m-%d", time.gmtime(ms / 1000))
 
 
+def current_stop(t: sqlite3.Row | dict[str, Any]) -> float:
+    """The open trade's stop-loss now: the user's from the dashboard, else the plan's (live_trades.stop stays the plan,
+    so R and the shadow check keep the planned risk)."""
+    user = json.loads(t["context_json"] or "{}").get("user_sl")
+    return user["price"] if user and user.get("price") else t["stop"]
+
+
+COMMANDS = ("close", "stop", "target")
+COMMAND_MAX_AGE_MS = 5 * 60_000  # a request the trader did not see in this time (the agent was off) is not done
+
+
+def request_command(conn: sqlite3.Connection, env: str, trade_id: int, action: str, price: float | None = None,
+                    source: str = "dashboard") -> int:
+    """The user's request for one open live trade (the dashboard writes it; the trader does it). Returns its id."""
+    if action not in COMMANDS:
+        raise ValueError(f"the action must be one of {COMMANDS}")
+    if action != "close" and not (price and price > 0):
+        raise ValueError("a price above 0 is needed")
+    row = conn.execute("SELECT status FROM live_trades WHERE id = ? AND env = ?", (trade_id, env)).fetchone()
+    if row is None or row[0] not in ACTIVE:
+        raise ValueError("the trade is no longer open")
+    with conn:
+        cur = conn.execute("INSERT INTO live_commands (env, live_trade_id, action, price, status, source, created_at)"
+                           " VALUES (?, ?, ?, ?, 'pending', ?, ?)",
+                           (env, trade_id, action, price if action != "close" else None, source, now_ms()))
+    return int(cur.lastrowid)
+
+
+def recent_commands(conn: sqlite3.Connection, env: str, since: int) -> list[dict[str, Any]]:
+    rows = conn.execute("SELECT c.*, t.symbol, t.side FROM live_commands c LEFT JOIN live_trades t ON t.id = c.live_trade_id"
+                        " WHERE c.env = ? AND c.created_at >= ? ORDER BY c.id DESC LIMIT 8", (env, since)).fetchall()
+    return [dict(r) for r in rows]
+
+
 class LiveStore:
     """Rows of live_trades, live_orders and live_state on one connection (the trader's own)."""
 
@@ -148,6 +182,16 @@ class LiveStore:
         """Orders the records think are still working on Binance."""
         return self.conn.execute("SELECT * FROM live_orders WHERE env = ? AND status IN ('sending', 'new', 'partially_filled')"
                                  " ORDER BY id", (env,)).fetchall()
+
+    # ---- the user's requests from the dashboard ------------------------------------------------
+    def pending_commands(self, env: str) -> list[sqlite3.Row]:
+        return self.conn.execute("SELECT * FROM live_commands WHERE env = ? AND status = 'pending' ORDER BY id",
+                                 (env,)).fetchall()
+
+    def finish_command(self, command_id: int, status: str, result: str) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE live_commands SET status = ?, result = ?, handled_at = ? WHERE id = ?",
+                              (status, result, now_ms(), command_id))
 
     # ---- environment state ---------------------------------------------------------------------
     def state(self, env: str) -> dict[str, Any]:

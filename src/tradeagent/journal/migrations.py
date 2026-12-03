@@ -472,4 +472,25 @@ CREATE TABLE IF NOT EXISTS live_checks (       -- tradeagent live check runs (th
 );
 """,
     ),
+    (
+        19,
+        "live commands",
+        """
+-- The user's requests from the dashboard's Live page for one open live trade (2026-12-03): close it, or move its
+-- stop-loss or take-profit. The dashboard only writes them; the live trader does them on Binance within a second.
+CREATE TABLE IF NOT EXISTS live_commands (
+    id INTEGER PRIMARY KEY,
+    env TEXT NOT NULL,
+    live_trade_id INTEGER NOT NULL,
+    action TEXT NOT NULL,                  -- close | stop | target
+    price REAL,                            -- stop and target: the new price
+    status TEXT NOT NULL,                  -- pending | done | failed
+    result TEXT,                           -- what the trader did, or why not
+    source TEXT NOT NULL,                  -- dashboard
+    created_at INTEGER NOT NULL,
+    handled_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_live_commands_status ON live_commands (env, status);
+""",
+    ),
 ]

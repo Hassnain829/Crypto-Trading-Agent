@@ -224,6 +224,11 @@ class FakeExchange:
                 return list(o.fills)
         return []
 
+    def trades_since(self, symbol: str, start_ms: int, end_ms: int) -> list[Fill]:
+        self._maybe_fail("trades_since")
+        return sorted((f for o in self.orders.values() if o.symbol == symbol for f in o.fills
+                       if start_ms <= f.time <= end_ms), key=lambda f: f.time)
+
     def funding(self, symbol: str, start_ms: int, end_ms: int) -> list[tuple[int, float]]:
         return [(t, v) for t, v in self.funding_rows if start_ms <= t <= end_ms]
 
@@ -245,7 +250,7 @@ class FakeExchange:
         self.position[o.symbol] = new
         fee = price * qty * (self.maker if maker else self.taker)
         self.wallet -= fee
-        o.fills.append(Fill(o.order_id, price, qty, fee, "USDT", 0.0, self.time, maker))
+        o.fills.append(Fill(o.order_id, price, qty, fee, "USDT", 0.0, self.time, maker, o.side))
         o.avg = ((o.avg or 0.0) * o.filled + price * qty) / (o.filled + qty)
         o.filled = round(o.filled + qty, 12)
         o.status = "filled" if o.filled >= o.qty - 1e-12 else "partially_filled"
@@ -261,13 +266,14 @@ class FakeExchange:
 
     @staticmethod
     def _state(o: _Order) -> OrderState:
-        return OrderState(o.client_id, o.order_id, o.status, o.filled, o.avg)
+        return OrderState(o.client_id, o.order_id, o.status, o.filled, o.avg, price=o.price, side=o.side)
 
     def _algo_state(self, a: _Algo) -> OrderState:
         if a.actual:
             o = next(x for x in self.orders.values() if x.order_id == a.actual)
-            return OrderState(a.client_id, a.algo_id, "triggered", o.filled, o.avg, actual_order_id=a.actual)
-        return OrderState(a.client_id, a.algo_id, a.status)
+            return OrderState(a.client_id, a.algo_id, "triggered", o.filled, o.avg, actual_order_id=a.actual,
+                              price=a.trigger, side=a.side)
+        return OrderState(a.client_id, a.algo_id, a.status, price=a.trigger, side=a.side)
 
 
 class FakeMarket:

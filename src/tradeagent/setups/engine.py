@@ -41,6 +41,7 @@ M5_MS = 300_000
 DIP_SUFFIX = ":dip"  # the progress keys of the dip-entry pass ("engine:<coin>:<tf>:dip")
 DIP_STOP_FIRST = "stop reached before the dip entry"
 DIP_TARGET_FIRST = "target reached before the dip entry"
+DIP_NO_CANDLE = "no 1m candle at the dip entry"  # the live planner waits for the price instead (live/planner.py)
 REFERENCE = "BTC"  # the market whose shocks filters.btc_shock_wait_minutes watches
 BATCH = 5000  # snapshots read at a time (a live cycle has a few; a replay of years has hundreds of thousands)
 QUALITY_BARS = 8  # a Trendline breakout in the last 8 closed 15m candles (2 hours) makes a trade quality A
@@ -667,7 +668,7 @@ class SetupEngine:
         if lo is not None and (hi >= planned[0] if sign > 0 else lo <= planned[0]):
             return DIP_TARGET_FIRST
         if entry_open is None:
-            return "no 1m candle at the dip entry"
+            return DIP_NO_CANDLE
         partial_passed = v.params.exit.mode != "fixed" and sign * (planned[1] - entry_open) <= 0
         if sign * (entry_open - stop) <= 0 or sign * (planned[0] - entry_open) <= 0 or partial_passed:
             return "the price left the planned range before the dip entry"

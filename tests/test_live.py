@@ -836,3 +836,433 @@ def test_the_reconciliation_records_the_liquidation_price(world):
     trader.tick()
     positions = trader.store.state("demo")["status"]["positions"]
     assert positions["XRP"]["amount"] == pytest.approx(3.8)
+
+
+# ---- an entry minute Binance shows late; the phone messages (2026-12-02) ---------------------------------------
+def _hide_entry_minute(market, minute=T0 + 4 * M5):
+    rows = market.rows[(REF, "1m")]
+    row = next(r for r in rows if r[0] == minute)
+    rows.remove(row)
+    return lambda: (rows.append(row), rows.sort(key=lambda r: r[0]))
+
+
+def test_an_entry_minute_binance_shows_late_is_asked_for_again(world, monkeypatch):
+    """2026-11-30 and 12-01: one empty read of the entry minute's open made two dip entries "missed"."""
+    monkeypatch.setattr("tradeagent.live.trader.time.sleep", lambda s: None)
+    conn, v, settings, market = world
+    show = _hide_entry_minute(market)
+    _snap(conn, 0, _values(buy=1, hist=2.0), close=100.4)
+    fake = FakeExchange(wallet=200.0, prices={"XRPUSDT": 100.06})
+    trader, clock = _live(conn, settings, market, fake, T0 + 4 * M5 + 1500)
+    trader.tick()
+    assert _trade(conn) is None and trader._retry == T0 + 4 * M5  # waiting for the price, not missed
+    show()
+    clock["now"] += 2500
+    trader.tick()
+    t = _trade(conn)
+    assert t["status"] == "entering" and t["entry_ref"] == pytest.approx(100.05) and trader._retry is None
+
+
+def test_an_entry_minute_without_a_price_in_time_is_missed_with_that_reason(world, monkeypatch):
+    monkeypatch.setattr("tradeagent.live.trader.time.sleep", lambda s: None)
+    conn, v, settings, market = world
+    _hide_entry_minute(market)
+    _snap(conn, 0, _values(buy=1, hist=2.0), close=100.4)
+    fake = FakeExchange(wallet=200.0, prices={"XRPUSDT": 100.06})
+    trader, clock = _live(conn, settings, market, fake, T0 + 4 * M5 + 1500)
+    trader.tick()
+    clock["now"] = T0 + 4 * M5 + 21_000  # past live.late_entry_s
+    trader.tick()
+    t = _trade(conn)
+    assert t["status"] == "missed" and "gave no price for the" in t["reason"] and not fake.orders
+    assert trader._retry is None
+
+
+class _Phone:
+    def __init__(self):
+        self.notices, self.problems = [], []
+
+    def notice(self, text, tags=""):
+        self.notices.append((text, tags))
+
+    def problem(self, key, text):
+        self.problems.append(text)
+
+    def solved(self, key, text):
+        pass
+
+    def is_open(self, key):
+        return False
+
+
+def test_an_opened_trade_is_one_phone_message_in_the_demos_layout(world):
+    conn, v, settings, market = world
+    settings.alerts.signal_card = False
+    _snap(conn, 0, _values(buy=1, hist=2.0), close=100.4)
+    fake = FakeExchange(wallet=200.0, prices={"XRPUSDT": 100.06})
+    trader, clock = _live(conn, settings, market, fake, T0 + 4 * M5 + 1500)
+    trader.alerter = _Phone()
+    trader.tick()
+    assert trader.alerter.notices == []  # the order alone is not a message
+    fake.move("XRPUSDT", 100.04)
+    clock["now"] += 2000
+    trader.tick()
+    (text, tags), = trader.alerter.notices
+    lines = text.split("\n")
+    assert lines[0] == "BINANCE DEMO opened XRP 5m long" and tags == "test_tube"
+    assert lines[1] == "Entry 100.05, SL 99 (1.05% away), TP 101.75 (+1.62R)"
+    assert lines[2] == "Risk 3.99 USDT = 2.0% of the balance, quality B"
+    assert lines[3] == "Size 3.8 XRP = 380.19 USDT (1.9x the balance)" and lines[4] == "On Binance: SL ✓, TP ✓"
+
+
+def test_a_market_completion_is_told_inside_the_opened_message(world):
+    conn, v, settings, market = world
+    settings.alerts.signal_card = False
+    trader, clock, fake = _open_long(world, price_after=100.2)
+    trader.alerter = _Phone()
+    _entry_minute(market, low=99.99)
+    clock["now"] += 2000
+    trader.tick()
+    (text, _tags), = trader.alerter.notices
+    assert text.startswith("BINANCE DEMO opened XRP 5m long\nEntry 100.2,")
+    assert "The limit 100.05 did not fill in time: 3.3 bought at market at 100.2, 0.14R worse" in text
+
+
+def test_a_closed_trade_tells_prices_time_costs_and_the_running_total(world):
+    conn, v, settings, market = world
+    trader, clock, fake = _open_long(world)
+    fake.move("XRPUSDT", 100.04)
+    clock["now"] += 2000
+    trader.tick()
+    trader.alerter = _Phone()
+    fake.move("XRPUSDT", 101.80)
+    clock["now"] += 10_000
+    trader.tick()
+    (text, tags), = trader.alerter.notices
+    lines = text.split("\n")
+    t = _trade(conn)
+    assert lines[0] == f"BINANCE DEMO closed XRP 5m long: target, {t['r_net']:+.2f}R, {t['pnl_usd']:+.2f} USDT"
+    assert lines[1].startswith("Entry 100.05, exit 101.75 (+1.70%), held ")  # the fake's fill times are wall-clock
+    assert lines[2].startswith(f"Fees {t['fees_usd']:.2f} USDT, funding paid 0.00 USDT")
+    assert lines[3] == f"Balance {fake.wallet:.2f} USDT. Binance Demo so far: 1 closed, 1 won, {t['pnl_usd']:+.2f} USDT"
+    assert tags == "test_tube,white_check_mark"
+
+
+def test_a_skipped_signal_says_why_and_carries_the_signal_card(world):
+    from tradeagent.account.kill_switch import set_kill_switch
+
+    conn, v, settings, market = world
+    set_kill_switch(conn, "pause", "dashboard")
+    _snap(conn, 0, _values(buy=1, hist=2.0), close=100.4)
+    fake = FakeExchange(wallet=200.0, prices={"XRPUSDT": 100.06})
+    trader, clock = _live(conn, settings, market, fake, T0 + 4 * M5 + 1500)
+    trader.alerter = _Phone()
+    trader.tick()
+    (text, _tags), = trader.alerter.notices
+    assert text.startswith("BINANCE DEMO skipped XRP 5m long: the kill switch is pause")
+    assert "\n\nSignal card:" in text and trader._outbox is None
+
+
+def test_the_status_answer_shows_live_positions_like_the_demos(world):
+    from tradeagent.live.report import status_lines
+
+    conn, v, settings, market = world
+    trader, clock, fake = _open_long(world)
+    fake.move("XRPUSDT", 100.04)
+    clock["now"] += 2000
+    trader.tick()
+    clock["now"] += 61_000
+    trader.tick()  # the reconciliation stores Binance's mark price
+    text = "\n".join(status_lines(conn, None, now=clock["now"]))
+    assert "BINANCE DEMO: 1 open position, wallet" in text and "\nXRP 5m long (0h open)\n" in text
+    assert "Entry 100.05  SL 99 ✓  TP 101.75 ✓\nNow 100.04: -0.04 USDT (-0.01R)" in text
+
+
+# ---- the user acts on Binance (2026-12-03: the ETH short) -------------------------------------------------------------
+def _filled_long(world):
+    conn, v, settings, market = world
+    trader, clock, fake = _open_long(world)
+    fake.move("XRPUSDT", 100.04)
+    clock["now"] += 2000
+    trader.tick()
+    assert _trade(conn)["status"] == "open" and fake.position["XRPUSDT"] == pytest.approx(3.8)
+    trader.alerter = _Phone()
+    return trader, clock, fake
+
+
+def test_a_position_the_user_closed_on_binance_is_closed_in_the_records_with_its_fill(world):
+    conn, v, settings, market = world
+    trader, clock, fake = _filled_long(world)
+    fake.time = clock["now"] + 5000
+    fake.move("XRPUSDT", 100.9)
+    fake.place_order("XRPUSDT", "sell", "MARKET", 3.8, "web_1")  # the user, in the Binance app
+    stops = len(_orders(conn, "stop"))
+    for _ in range(3):  # the reconciliation sees the difference twice, a minute apart, then reads Binance's fills
+        clock["now"] += 61_000
+        trader.tick()
+    t = _trade(conn)
+    assert t["status"] == "closed" and t["exit_reason"] == "manual" and t["exit_fill"] == pytest.approx(100.9)
+    assert t["pnl_usd"] == pytest.approx((100.9 - t["entry_fill"]) * 3.8 - t["fees_usd"])
+    assert t["fees_usd"] == pytest.approx(100.05 * 3.8 * 0.0002 + 100.9 * 3.8 * 0.0005)
+    assert len(_orders(conn, "stop")) == stops and all(a.status != "new" for a in fake.algos.values())
+    assert not trader.store.state("demo")["status"]["blocked"]
+    assert any("closed on Binance, not by the agent" in text for text, _ in trader.alerter.notices)
+
+
+def test_close_all_after_the_user_closed_on_binance_records_the_users_close_and_stops_trying(world):
+    from tradeagent.account.kill_switch import set_kill_switch
+
+    conn, v, settings, market = world
+    trader, clock, fake = _filled_long(world)
+    fake.time = clock["now"]
+    fake.place_order("XRPUSDT", "sell", "MARKET", 3.8, "web_1")
+    set_kill_switch(conn, "close_all", "dashboard")
+    set_kill_switch(conn, "pause", "paper account after close_all")
+    clock["now"] += 1000
+    trader.tick()
+    t = _trade(conn)
+    assert t["status"] == "closed" and t["exit_reason"] == "manual" and t["exit_fill"] == pytest.approx(100.04)
+    assert [o["status"] for o in _orders(conn, "exit")] == ["rejected", "filled"]  # the kill switch's, then the user's
+    sent = len(_orders(conn))
+    for _ in range(6):
+        clock["now"] += 30_000
+        trader.tick()
+    assert len(_orders(conn)) == sent  # nothing more sent to Binance
+    assert any(text.startswith("BINANCE DEMO kill switch: 1 trade(s) closed") for text, _ in trader.alerter.notices)
+
+
+def test_no_close_and_no_stop_every_few_seconds_when_binance_has_nothing_and_no_other_fill(world):
+    conn, v, settings, market = world
+    trader, clock, fake = _filled_long(world)
+    fake.position["XRPUSDT"] = 0.0  # gone without a fill the trader can find
+    fake.move("XRPUSDT", 101.9)  # past the target, whose order Binance no longer has
+    fake.orders[_orders(conn, "target")[0]["client_id"]].status = "expired"
+    for _ in range(12):
+        clock["now"] += 5000
+        trader.tick()
+    sent = [o for o in _orders(conn) if o["role"] in ("exit", "stop", "target")]
+    assert sum(o["role"] == "exit" for o in sent) <= 2 and sum(o["role"] == "stop" for o in sent) == 1
+    assert _trade(conn)["status"] == "open"  # the records wait: the coin stays blocked and the phone is told
+    assert any("closing at market failed" in p for p in trader.alerter.problems)
+
+
+def test_a_take_profit_the_user_replaced_on_binance_is_kept_and_not_put_back(world):
+    import json
+
+    conn, v, settings, market = world
+    trader, clock, fake = _filled_long(world)
+    fake.orders[_orders(conn, "target")[0]["client_id"]].status = "canceled"  # the user edits the TP in the app...
+    fake.place_order("XRPUSDT", "sell", "LIMIT", 3.8, "web_tp", price=103.0, reduce_only=True)  # ...and puts theirs
+    clock["now"] += 6000
+    trader.tick()
+    assert [o["status"] for o in _orders(conn, "target")] == ["canceled"]
+    user = json.loads(_trade(conn)["context_json"])["user_tp"]
+    assert user["price"] == 103.0 and user["order"] == "web_tp" and user["planned"] == pytest.approx(101.75)
+    assert any("you replaced the take-profit on Binance: 101.75 -> 103" in text for text, _ in trader.alerter.notices)
+    fake.move("XRPUSDT", 101.9)  # past the agent's target: the agent does not close
+    clock["now"] += 6000
+    trader.tick()
+    assert _trade(conn)["status"] == "open" and not _orders(conn, "exit")
+    fake.time = clock["now"]
+    fake.move("XRPUSDT", 103.1)  # the user's take-profit fills
+    for _ in range(3):
+        clock["now"] += 61_000
+        trader.tick()
+    t = _trade(conn)
+    assert t["status"] == "closed" and t["exit_reason"] == "manual" and t["exit_fill"] == pytest.approx(103.0)
+
+
+def test_a_take_profit_the_user_moved_on_binance_keeps_the_users_price(world):
+    from tradeagent.live.report import status_lines
+
+    conn, v, settings, market = world
+    trader, clock, fake = _filled_long(world)
+    target = _orders(conn, "target")[0]
+    fake.orders[target["client_id"]].price = 103.0  # the user moved it in the app (the same order)
+    clock["now"] += 6000
+    trader.tick()
+    assert _orders(conn, "target")[0]["price"] == 103.0 and _orders(conn, "target")[0]["status"] == "new"
+    assert "TP 103 (yours)" in "\n".join(status_lines(conn, None, now=clock["now"]))
+    fake.move("XRPUSDT", 101.9)
+    clock["now"] += 6000
+    trader.tick()
+    assert _trade(conn)["status"] == "open"
+    fake.move("XRPUSDT", 103.1)
+    clock["now"] += 6000
+    trader.tick()
+    t = _trade(conn)
+    assert t["status"] == "closed" and t["exit_reason"] == "target" and t["exit_fill"] == pytest.approx(103.0)
+
+
+def test_a_take_profit_the_user_removed_on_binance_stays_removed(world):
+    conn, v, settings, market = world
+    trader, clock, fake = _filled_long(world)
+    fake.orders[_orders(conn, "target")[0]["client_id"]].status = "canceled"
+    clock["now"] += 6000
+    trader.tick()
+    fake.move("XRPUSDT", 101.9)
+    for _ in range(3):
+        clock["now"] += 6000
+        trader.tick()
+    assert _trade(conn)["status"] == "open" and len(_orders(conn, "target")) == 1 and not _orders(conn, "exit")
+    assert [o["status"] for o in _orders(conn, "stop")] == ["new"]  # the stop stays
+
+
+# ---- the user's requests from the dashboard (2026-12-03) -----------------------------------------------------
+def _command(conn):
+    return conn.execute("SELECT * FROM live_commands ORDER BY id DESC LIMIT 1").fetchone()
+
+
+def test_the_user_closes_one_trade_from_the_dashboard(world):
+    from tradeagent.live.store import request_command
+
+    conn, v, settings, market = world
+    trader, clock, fake = _filled_long(world)
+    fake.time = clock["now"]
+    fake.move("XRPUSDT", 100.6)
+    request_command(conn, "demo", _trade(conn)["id"], "close")
+    clock["now"] += 600
+    trader.tick()
+    t = _trade(conn)
+    assert t["status"] == "closed" and t["exit_reason"] == "dashboard" and t["exit_fill"] == pytest.approx(100.6)
+    assert not fake.positions() and all(a.status != "new" for a in fake.algos.values())
+    assert all(o.status != "new" for o in fake.orders.values())
+    c = _command(conn)
+    assert c["status"] == "done" and c["result"].startswith("closed at 100.6") and c["handled_at"]
+    assert any("closed by you from the dashboard" in text for text, _ in trader.alerter.notices)
+    with pytest.raises(ValueError):
+        request_command(conn, "demo", t["id"], "close")  # the dashboard cannot ask for a closed trade
+
+
+def test_closing_a_trade_whose_entry_has_not_filled_cancels_the_entry(world):
+    from tradeagent.live.store import request_command
+
+    conn, v, settings, market = world
+    trader, clock, fake = _open_long(world)
+    assert _trade(conn)["status"] == "entering"
+    request_command(conn, "demo", _trade(conn)["id"], "close")
+    clock["now"] += 600
+    trader.tick()
+    t = _trade(conn)
+    assert t["status"] == "not_filled" and "dashboard" in t["reason"]
+    assert all(o.status == "canceled" for o in fake.orders.values()) and not fake.positions()
+    assert _command(conn)["status"] == "done"
+
+
+def test_the_user_moves_the_stop_loss_from_the_dashboard_and_the_agent_keeps_it(world):
+    from tradeagent.live.report import status_lines
+    from tradeagent.live.store import current_stop, request_command
+
+    conn, v, settings, market = world
+    trader, clock, fake = _filled_long(world)
+    planned = _trade(conn)["stop"]
+    old = _orders(conn, "stop")[0]
+    request_command(conn, "demo", _trade(conn)["id"], "stop", 99.5)
+    clock["now"] += 600
+    trader.tick()
+    stops = _orders(conn, "stop")
+    assert [s["status"] for s in stops] == ["canceled", "new"] and stops[1]["trigger_price"] == 99.5
+    assert stops[1]["qty"] == pytest.approx(3.8) and stops[1]["leg"] == old["leg"]
+    assert fake.algos[old["client_id"]].status == "canceled" and fake.algos[stops[1]["client_id"]].trigger == 99.5
+    t = _trade(conn)
+    assert current_stop(t) == 99.5 and t["stop"] == planned  # the plan stays for R and the shadow check
+    assert _command(conn)["status"] == "done"
+    assert "SL 99.5 ✓ (yours)" in "\n".join(status_lines(conn, None, now=clock["now"]))
+    assert any("you moved the stop-loss" in text for text, _ in trader.alerter.notices)
+    fake.algos[stops[1]["client_id"]].status = "canceled"  # removed on Binance: the agent puts the user's back
+    clock["now"] += 6000
+    trader.tick()
+    assert _orders(conn, "stop")[-1]["trigger_price"] == 99.5 and _orders(conn, "stop")[-1]["status"] == "new"
+    fake.time = clock["now"]
+    fake.move("XRPUSDT", 99.45)
+    clock["now"] += 6000
+    trader.tick()
+    t = _trade(conn)
+    assert t["status"] == "closed" and t["exit_reason"] == "stop" and t["exit_fill"] == pytest.approx(99.45)
+
+
+def test_a_stop_loss_on_the_wrong_side_of_the_price_is_refused_and_the_old_one_stays(world):
+    from tradeagent.live.store import request_command
+
+    conn, v, settings, market = world
+    trader, clock, fake = _filled_long(world)
+    request_command(conn, "demo", _trade(conn)["id"], "stop", 100.5)  # above the price of a long
+    clock["now"] += 600
+    trader.tick()
+    c = _command(conn)
+    assert c["status"] == "failed" and "below the price now" in c["result"]
+    assert [s["status"] for s in _orders(conn, "stop")] == ["new"] and _trade(conn)["status"] == "open"
+    fake.fail("place_stop", Rejected("place_stop: Order would immediately trigger.", -2021))  # the price moved meanwhile
+    request_command(conn, "demo", _trade(conn)["id"], "stop", 99.9)
+    clock["now"] += 600
+    trader.tick()
+    c = _command(conn)
+    assert c["status"] == "failed" and "the price is already beyond it" in c["result"]
+    assert [s["status"] for s in _orders(conn, "stop")] == ["new", "rejected"] and _trade(conn)["status"] == "open"
+
+
+def test_the_user_moves_the_take_profit_from_the_dashboard(world):
+    import json
+
+    from tradeagent.live.report import status_lines
+    from tradeagent.live.store import request_command
+
+    conn, v, settings, market = world
+    trader, clock, fake = _filled_long(world)
+    request_command(conn, "demo", _trade(conn)["id"], "target", 102.5)
+    clock["now"] += 600
+    trader.tick()
+    targets = _orders(conn, "target")
+    assert [x["status"] for x in targets] == ["canceled", "new"] and targets[1]["price"] == 102.5
+    assert fake.orders[targets[0]["client_id"]].status == "canceled" and fake.orders[targets[1]["client_id"]].price == 102.5
+    user = json.loads(_trade(conn)["context_json"])["user_tp"]
+    assert user["price"] == 102.5 and user["by"] == "dashboard" and user["planned"] == pytest.approx(101.75)
+    assert _command(conn)["result"] == "take-profit 101.75 -> 102.5"
+    assert "TP 102.5 (yours)" in "\n".join(status_lines(conn, None, now=clock["now"]))
+    fake.move("XRPUSDT", 101.9)  # past the planned target: nothing happens
+    clock["now"] += 6000
+    trader.tick()
+    assert _trade(conn)["status"] == "open"
+    fake.time = clock["now"]
+    fake.move("XRPUSDT", 102.6)
+    clock["now"] += 6000
+    trader.tick()
+    t = _trade(conn)
+    assert t["status"] == "closed" and t["exit_reason"] == "target" and t["exit_fill"] == pytest.approx(102.5)
+
+
+def test_a_take_profit_from_the_dashboard_replaces_the_one_the_user_put_in_the_binance_app(world):
+    from tradeagent.live.store import request_command
+
+    conn, v, settings, market = world
+    trader, clock, fake = _filled_long(world)
+    fake.orders[_orders(conn, "target")[0]["client_id"]].status = "canceled"
+    fake.place_order("XRPUSDT", "sell", "LIMIT", 3.8, "web_tp", price=103.0, reduce_only=True)
+    clock["now"] += 6000
+    trader.tick()
+    request_command(conn, "demo", _trade(conn)["id"], "target", 102.0)
+    clock["now"] += 600
+    trader.tick()
+    assert fake.orders["web_tp"].status == "canceled"
+    target = _orders(conn, "target")[-1]
+    assert target["price"] == 102.0 and target["status"] == "new" and target["qty"] == pytest.approx(3.8)
+    assert _command(conn)["result"] == "take-profit 103 -> 102"
+
+
+def test_a_take_profit_on_the_wrong_side_is_refused_and_an_old_request_is_not_done(world):
+    from tradeagent.live.store import request_command
+
+    conn, v, settings, market = world
+    trader, clock, fake = _filled_long(world)
+    request_command(conn, "demo", _trade(conn)["id"], "target", 99.0)  # below the price of a long
+    clock["now"] += 600
+    trader.tick()
+    assert _command(conn)["status"] == "failed" and "above the price now" in _command(conn)["result"]
+    assert [x["status"] for x in _orders(conn, "target")] == ["new"]
+    request_command(conn, "demo", _trade(conn)["id"], "close")
+    with conn:
+        conn.execute("UPDATE live_commands SET created_at = ? WHERE status = 'pending'", (clock["now"] - 6 * 60_000,))
+    clock["now"] += 600
+    trader.tick()
+    assert _command(conn)["status"] == "failed" and "did not see it in time" in _command(conn)["result"]
+    assert _trade(conn)["status"] == "open"

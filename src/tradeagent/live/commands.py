@@ -56,6 +56,7 @@ def run(args: Any) -> int:
 
 def status(conn: Any) -> int:
     from tradeagent.live.report import report
+    from tradeagent.live.store import current_stop
 
     r = report(conn)
     approval = r["approval"]
@@ -74,7 +75,7 @@ def status(conn: Any) -> int:
             print(f"  blocked: {status_json['blocked']}")
         for t in e["active"]:
             print(f"  open {t['symbol']} {t['timeframe']} {t['side']} {t['remaining']:g} at {t['entry_fill'] or 0:g}: "
-                  f"SL {t['stop']:g} {'on Binance' if t['stop_on_binance'] else 'MISSING'}, "
+                  f"SL {current_stop(t):g} {'on Binance' if t['stop_on_binance'] else 'MISSING'}, "
                   f"TP {t['target']:g} {'on Binance' if t['target_on_binance'] else 'missing'}")
         for t in e["closed"][:10]:
             print(f"  {t['status']:<10} {t['symbol']} {t['side']:<5} {_hhmm(t['entry_time'])}: "

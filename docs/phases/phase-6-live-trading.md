@@ -36,6 +36,15 @@
    - The agent skips a coin's signals while a manual position is open on it.
    - Do not open one while the agent has a trade on that coin: Binance would net the two into one position.
    - Other coins are fine.
+   - **Closing or changing an agent trade in the Binance app (2026-12-03):**
+     - A position closed in the app (or by a liquidation) is closed in the records with Binance's own fills, reason "manual" ("Closed on Binance (you)"). The trader first counts its own stop and take-profit, then takes the newest fills of other orders. The coin trades again after that.
+     - A take-profit moved in the app (the same order, a new price), or replaced by the user's own, is kept: the agent records the user's price (context `user_tp`), does not put its own back and does not close at its own target. A take-profit cancelled in the app with nothing instead stays cancelled. The stop is always put back.
+     - Why: on 12-03 the user closed the ETH short in the app. The trader then tried a market close every ~5 s and placed and cancelled a stop every minute for 40 minutes, and the kill switch reported "1 closed" for a close that failed. Now Binance's "nothing to close" (-2022) first looks for those fills, then waits 60 s before trying again. No stop is placed while Binance holds nothing, and the kill switch counts only real closes.
+   - **Closing or changing an agent trade from the dashboard (2026-12-03, the user's ask):** each open trade on the Live page has SL, TP and Close buttons.
+     - The page only writes a request (table `live_commands`, migration 19); the trader does it at its next tick (about half a second) and writes the result back. A request it did not see within 5 minutes (the agent was off) is not done.
+     - SL: the new price must be on the loss side of the price now (checked by the page and again against Binance's price). The new stop goes on Binance first, then the old one is cancelled, so the position is never without a stop. The agent keeps the user's stop (context `user_sl`) for any stop it places again; `live_trades.stop` stays the plan, so R and the shadow check keep the planned risk.
+     - TP: the new price must be on the profit side of the price now. The old take-profit is cancelled (what it filled meanwhile is counted), a new one goes at the user's price (context `user_tp`, by dashboard), and a take-profit the user had put in the Binance app is cancelled too. If Binance refuses the new one, the old one goes back.
+     - Close: at market, reduce-only, after cancelling a working entry and the trade's stops and take-profits; reason "dashboard" ("Closed by you (dashboard)").
 9. Recommended: a free healthchecks.io check (`HEALTHCHECK_URL` in `.env`), so an outage of the whole VPS reaches the phone from outside.
 
 ## 3. How a live trade happens
@@ -89,6 +98,7 @@ The live exits are only the ones v4 uses: the fixed stop and target, plus the 72
    - For 30 minutes after a rejection that is not ours to fix (reduce-only mode, maintenance, an unknown error) there are no new entries, and the phone is told.
 7. The coin reconciles: no unknown position and no mismatch.
 8. It is not late: at most 20 s into the entry minute. On 11-27 the orders went at +6 to +8 s, after several Binance calls, and the order message says how many seconds in. A limit the minute traded through before the order arrived is completed at market (§3).
+   - When Binance has not yet given the open of the entry minute, the trader asks again every 2 s until those 20 s are over. Only then is the entry missed, with that reason. Before 2026-12-02, one empty read was enough to miss two dip entries (XRP 11-30 23:20, ETH 12-01 16:50).
 9. The order meets Binance's minimums (step, minimum quantity, minimum notional).
 
 **Kill switch** (one switch for the demo and live):
@@ -100,6 +110,7 @@ The live exits are only the ones v4 uses: the fixed stop and target, plus the 72
 
 - **Position:** Binance's position per coin is compared with the open trades' remaining quantity.
   - Position 0 while trades are open: they closed while the agent did not look, for example the VPS was offline. Their orders' fills close the records.
+  - Position 0 seen twice while the trades' own orders did not close them: closed on Binance, not by the agent. The newest fills of other orders on the closing side close the records (see §2 item 8).
   - Any other difference blocks the coin and alerts the phone. Nothing is closed by guesswork.
 - **Missing protection:** every open trade must have its stop on Binance, or the stop is placed again. If the price is already beyond it, the position is closed.
 - **Orphan orders:** orders with the `CAI-` prefix that belong to no open trade are cancelled.
@@ -134,9 +145,14 @@ The live exits are only the ones v4 uses: the fixed stop and target, plus the 72
 - **Research > Learning:** "Approve for live trading".
 
 **Phone (ntfy):**
-- Every live order filled, every stop and take-profit placed, every close (R, USDT, fees, funding, balance), every skip and unfilled entry. Binance Demo messages are marked BINANCE DEMO.
+- **One message per trade event, in the demo's layout** (live/messages.py, since 2026-12-02). Binance Demo messages are marked BINANCE DEMO.
+  - **Opened:** entry, SL (% away), TP (in R), risk (USDT and % of the balance), quality and why A, the size, the SL and TP on Binance, how the entry filled when it was completed at market, then the signal card.
+  - **Closed:** the result in R and USDT, entry and exit, the time held, fees and funding, the balance, and the running total so far.
+  - **Skipped:** the reason and the signal card.
+  - **Not filled:** the reason.
+  - The order itself and its completion at market go to the log only.
 - Urgent alerts (high priority): a position closed because its stop failed, a reconciliation difference, an unknown position, repeated rejections, Binance unreachable with open trades, a key problem, the daily loss stop.
-- `status` also lists the live positions.
+- `status` also lists the live positions, in the demo's layout: hours open, entry, SL and TP (on Binance), Binance's mark price with the open P/L, and the liquidation price.
 
 **Commands:**
 - `tradeagent live status`

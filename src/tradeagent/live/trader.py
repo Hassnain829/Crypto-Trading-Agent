@@ -8,9 +8,13 @@ Every tick (about twice a second):
   target (a reduce-only limit) at once; a stop that cannot be placed closes the position at market
 - live.chase: once the minute has traded through the limit (the shadow book's fill rule) and the limit has not filled
   (it reached Binance seconds after the minute opened), the rest goes at market, so live takes the demo's trade
+- an entry minute whose open Binance has not given yet is asked for again every few seconds up to live.late_entry_s
+  (2026-11-30 and 12-01: one empty read made two dip entries "missed")
 - open trades are read every live.poll_open_s: a filled target cancels its stop and the other way round; the time limit
   (shadow.max_hold_hours) closes at market
 - reconciliation every live.reconcile_s; the kill switch at every tick; the check against the shadow book every minute
+- the user's requests from the dashboard (live_commands) at every tick: close one trade, or move its stop-loss or
+  take-profit; the agent keeps the user's prices from then on
 Errors never stop the loop; the phone hears about the ones that matter. docs/phases/phase-6-live-trading.md.
 """
 
@@ -31,11 +35,12 @@ from tradeagent.account.rules import MarketLimits, OpenPosition, check_entry, op
 from tradeagent.config import Settings
 from tradeagent.journal import log_event
 from tradeagent.journal.db import now_ms as wall_ms
-from tradeagent.live import ENVS
-from tradeagent.live.exchange import (IMMEDIATE_TRIGGER, AuthError, ExchangeError, Fill, OrderState, Rejected,
-                                      Unreachable, describe, from_settings, round_step)
-from tradeagent.live.planner import Decision, confirmations, decide, unsupported
-from tradeagent.live.store import ACTIVE, PREFIX, LiveStore, client_id, get_live_approval, get_mode, mode_since, utc_day
+from tradeagent.live import ENVS, messages
+from tradeagent.live.exchange import (IMMEDIATE_TRIGGER, REDUCE_ONLY_REJECTED, AuthError, ExchangeError, Fill, OrderState,
+                                      Rejected, Unreachable, describe, from_settings, round_step)
+from tradeagent.live.planner import NO_PRICE, Decision, confirmations, decide, unsupported
+from tradeagent.live.store import (ACTIVE, COMMAND_MAX_AGE_MS, PREFIX, LiveStore, client_id, current_stop,
+                                   get_live_approval, get_mode, mode_since, utc_day)
 from tradeagent.market.candles import sync_candles, tf_ms
 from tradeagent.setups.config import SetupParams, Variant
 from tradeagent.setups.engine import SetupEngine
@@ -48,7 +53,9 @@ IDLE_TICK_S = 2.0  # while the live mode is off and no live trade is open
 BACKOFF_MS = 10_000  # after Binance did not answer, wait this long before the next calls
 CONNECT_EVERY_S = 30  # a client that could not start is tried again this often
 RETRY_S = 0.3  # between attempts to place a stop or a take-profit
+RETRY_PRICE_S = 2.0  # between reads of an entry minute's open that Binance has not given yet
 MANUAL_PREFIX = "a manual"  # a position on one of the agent's coins that the agent did not open
+NO_POSITION_WAIT_MS = 60_000  # after Binance had nothing to close, the trader does not try again before this
 SETTINGS_EVERY_S = 30
 KEY_CHECK_EVERY_S = 3600
 SHADOW_EVERY_S = 60
@@ -89,11 +96,15 @@ class LiveTrader:
         self._due: dict[str, float] = {}
         self._handled: dict[str, int] = {}  # phase -> the 5m close whose entries were decided
         self._ready: int | None = None  # the 5m close whose snapshots the agent has stored
+        self._retry: int | None = None  # the 5m close with an entry waiting for its minute's open from Binance
+        self._outbox: list[tuple[str, dict[str, Any] | None, str | None]] | None = None  # phone messages held back
+        self._cards: Any = None  # setups.card.Cards, made at the first signal card
         self._prepared: dict[str, set[str]] = defaultdict(set)  # env -> symbols set to one-way, isolated, leverage
         self._notes: dict[str, str] = {}
         self._problems: dict[str, str] = {}
         self._unreachable_since: dict[str, int] = {}
         self._backoff: dict[str, int] = {}  # env -> no calls to Binance before this time (after no answer)
+        self._no_position: dict[int, int] = {}  # live trade id -> when Binance had no position left to close for it
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.last_error: str | None = None
@@ -167,6 +178,7 @@ class LiveTrader:
                 continue
             try:
                 self._kill_switch(env, ex, now)
+                self._commands(env, ex, now)
                 self._manage_entries(env, ex, now)
                 if self.store.trades(env) and self._due_now(f"open:{env}", self.settings.live.poll_open_s, now):
                     self._manage_open(env, ex, now)
@@ -186,6 +198,8 @@ class LiveTrader:
             if self._ready == boundary and self._handled.get("late") != boundary:
                 self._handled["late"] = boundary
                 self._entries(mode, boundary, now)
+            if self._retry == boundary and self._due_now("retry", RETRY_PRICE_S, now):
+                self._entries(mode, boundary, now, sync=False)
         if self._due_now("shadow", SHADOW_EVERY_S, now):
             self._shadow_check(now)
         return True
@@ -247,7 +261,9 @@ class LiveTrader:
                         "> Approve for live)")
         return None
 
-    def _entries(self, env: str, boundary: int, now: int) -> None:
+    def _entries(self, env: str, boundary: int, now: int, sync: bool = True) -> None:
+        """Decide and place the entries of the 5m close `boundary`. `sync` False: a retry for an entry minute whose
+        open Binance has not given yet (the coins' candles were synced at the first look)."""
         v = self._baseline()
         if v is None:
             return
@@ -268,23 +284,40 @@ class LiveTrader:
                     if not self.store.decided(env, v.id, coin, tf, sig.side, sig.confirm_time):
                         signals.append(sig)
         if not signals:
+            if self._retry == boundary:
+                self._retry = None
             return
-        for coin in dict.fromkeys(s.symbol for s in signals):
-            self._sync(coin, now)
+        if sync:
+            for coin in dict.fromkeys(s.symbol for s in signals):
+                self._sync(coin, now)
         engine = SetupEngine(self.settings, [v], self.conn)
         since = mode_since(self.conn) or 0
-        for sig in signals:
-            d = decide(engine, sig, boundary, self._minute_open)
-            if d.status in ("wait", "invalid", "filtered"):
-                continue
-            if (d.entry_time or 0) < since:
-                continue  # it would have entered before this mode was switched on
-            if d.status == "late":
-                self._record(env, v, d, "missed", f"{d.reason}: the live trader was not running then")
-            elif d.status == "missed":
-                self._record(env, v, d, "missed", d.reason)
-            else:
-                self._enter(env, v, d, now)
+        waiting = False
+        self._outbox = []  # phone messages go after the last order (a signal card takes a moment to make)
+        try:
+            for sig in signals:
+                d = decide(engine, sig, boundary, self._minute_open)
+                if d.status in ("invalid", "filtered") or (d.status == "wait" and d.reason != NO_PRICE):
+                    continue
+                if (d.entry_time or 0) < since:
+                    continue  # it would have entered before this mode was switched on
+                if d.status == "wait":  # the entry minute has started, but Binance has not given its open yet
+                    if now - boundary <= self.settings.live.late_entry_s * 1000:
+                        waiting = True
+                    else:
+                        self._record(env, v, d, "missed", f"Binance gave no price for the {_hhmm(boundary)} UTC entry "
+                                                          f"minute within {self.settings.live.late_entry_s:g} s")
+                elif d.status == "late":
+                    self._record(env, v, d, "missed", f"{d.reason}: the live trader was not running then")
+                elif d.status == "missed":
+                    self._record(env, v, d, "missed", d.reason)
+                else:
+                    self._enter(env, v, d, now)
+        finally:
+            self._flush()
+        if waiting and self._retry != boundary:
+            self._due["retry"] = now  # the next read in RETRY_PRICE_S
+        self._retry = boundary if waiting else None
 
     def _sync(self, coin: str, now: int) -> None:
         """The coin's newest closed 1m and 5m candles into the journal (the agent's cycle syncs them a little later)."""
@@ -328,7 +361,8 @@ class LiveTrader:
         tid = self.store.insert_trade(**fields)
         s = d.signal
         if status in ("missed", "rejected"):
-            self._tell(f"{env_name(env)} skipped {s.symbol} {s.timeframe} {s.side}: {reason}")
+            self._tell(messages.skipped(env_name(env), f"{s.symbol} {s.timeframe} {s.side}", reason or "-"),
+                       card=self._card_args(self.store.trade(tid)))
         return tid
 
     def _enter(self, env: str, v: Variant, d: Decision, now: int) -> None:
@@ -420,7 +454,7 @@ class LiveTrader:
                    f"{sizing.qty:g} at {_price(price)} (the {_hhmm(d.entry_time)} UTC minute, sent {sent:.1f} s into it); "
                    f"SL {_price(plan.stop)}, TP {_price(d.target)}; "
                    f"risk {sizing.risk_usd:.2f} USDT = {share:.1f}% (quality {plan.quality})"
-                   + (f" ({'; '.join(sizing.notes)})" if sizing.notes else ""))
+                   + (f" ({'; '.join(sizing.notes)})" if sizing.notes else ""), phone=False)  # the phone hears the fill
         self._manage_entry(env, ex, self.store.trade(tid), now)
 
     def safety_problem(self, env: str, ex: Any, coin: str, symbol: str, now: int) -> str | None:
@@ -624,7 +658,8 @@ class LiveTrader:
             worse = sign * (st.avg_price - t["entry_ref"]) / unit
             moved = f" at {_price(st.avg_price)}, {abs(worse):.2f}R {'worse' if worse > 0 else 'better'} than the limit"
         self._tell(f"{env_name(env)} {t['symbol']} {t['timeframe']} {t['side']}: the limit {_price(t['entry_ref'])} "
-                   f"missed, {how}; {st.filled_qty or qty:g} {'bought' if sign > 0 else 'sold'} at market{moved}")
+                   f"missed, {how}; {st.filled_qty or qty:g} {'bought' if sign > 0 else 'sold'} at market{moved}",
+                   phone=False)  # the opened message tells it
         if st.status in ("filled", "canceled", "expired", "rejected"):
             self._entry_done(env, ex, self.store.trade(t["id"]))
         return True, None
@@ -661,12 +696,10 @@ class LiveTrader:
         t = self.store.trade(t["id"])
         if t["status"] != "entering":
             return  # already settled (a protective close finished it while the order still worked)
-        s = f"{t['symbol']} {t['timeframe']} {t['side']}"
         if not t["qty"]:
             self.store.update_trade(t["id"], status="not_filled",
                                     reason="the limit did not fill in its minute" + (f": {why}" if why else ""))
-            self._tell(f"{env_name(env)} entry not filled: {s} at {_price(t['entry_ref'])}: "
-                       f"{why or 'the price did not trade at it in the entry minute'}")
+            self._tell(messages.not_filled(env_name(env), t, why or "the price did not trade at it in the entry minute"))
             return
         for entry in self.store.orders(t["id"], "entry"):
             self._order_fee(ex, entry)
@@ -677,12 +710,40 @@ class LiveTrader:
         if (t["remaining"] or 0) <= 0:  # already closed again (a protective close while the order still worked)
             self._finish(env, ex, self.store.trade(t["id"]))
             return
-        filled = t["qty"] / t["qty_planned"] * 100 if t["qty_planned"] else 100.0
         stops = [o for o in self.store.orders(t["id"], "stop") if o["status"] in WORKING]
         targets = [o for o in self.store.orders(t["id"], "target") if o["status"] in WORKING]
-        self._tell(f"{env_name(env)} opened {s}: {t['qty']:g} at {_price(t['entry_fill'])} ({filled:.0f}% filled)\n"
-                   f"SL {_price(t['stop'])} on Binance {'✓' if stops else '✗'}, TP {_price(t['target'])} on Binance "
-                   f"{'✓' if targets else '✗'}\nRisk {t['risk_usd']:.2f} USDT")
+        t = self.store.trade(t["id"])
+        self._tell(messages.opened(env_name(env), t, stops_ok=bool(stops), targets_ok=bool(targets),
+                                   fill=self._fill_story(t, why)), card=self._card_args(t))
+
+    def _fill_story(self, t: sqlite3.Row, why: str | None) -> str | None:
+        """How the entry filled when it was not simply the limit (for the opened message): completed at market
+        (live.chase), or only partly."""
+        sign = 1 if t["side"] == "long" else -1
+        unit = abs(t["entry_ref"] - t["stop"]) or 1.0
+        lines = []
+        for o in self.store.orders(t["id"], "entry")[1:]:
+            if o["type"] == "MARKET" and (o["filled_qty"] or 0) > 0:
+                worse = sign * ((o["avg_price"] or t["entry_ref"]) - t["entry_ref"]) / unit
+                lines.append(f"The limit {_price(t['entry_ref'])} did not fill in time: {o['filled_qty']:g} "
+                             f"{'bought' if sign > 0 else 'sold'} at market at {_price(o['avg_price'])}, "
+                             f"{abs(worse):.2f}R {'worse' if worse > 0 else 'better'} (the same SL, TP and risk)")
+        if t["qty_planned"] and t["qty"] < t["qty_planned"] * 0.999:
+            lines.append(f"Filled {t['qty']:g} of {t['qty_planned']:g} ({t['qty'] / t['qty_planned']:.0%})"
+                         + (f": {why}" if why else ""))
+        return "\n".join(lines) or None
+
+    def _card_args(self, t: sqlite3.Row | None) -> dict[str, Any] | None:
+        """What a live trade's signal card needs (setups/card.py, as the engine makes it); None without a stop."""
+        if t is None:
+            return None
+        plan = messages.context(t).get("plan") or {}
+        ref = t["entry_ref"] or plan.get("order_price")
+        if not ref or t["stop"] is None:
+            return None
+        return {"baseline_id": t["variant_id"], "coin": t["symbol"], "side": t["side"], "quality": t["quality"],
+                "stop_pct": abs(ref - t["stop"]) / ref * 100, "btc_change": plan.get("btc_change"), "taken": True,
+                "reason": None, "at": t["entry_time"]}
 
     # ---- protection ------------------------------------------------------------------------------
     def _protect(self, env: str, ex: Any, t: sqlite3.Row, qty: float) -> None:
@@ -693,7 +754,7 @@ class LiveTrader:
         sign = 1 if t["side"] == "long" else -1
         exit_side = "sell" if sign > 0 else "buy"
         leg = 1 + len({o["leg"] for o in self.store.orders(t["id"], "stop")})
-        stop_px = round_step(t["stop"], r.tick, up=sign > 0)  # toward the entry: it never triggers later than planned
+        stop_px = round_step(current_stop(t), r.tick, up=sign > 0)  # toward the entry: never later than planned
         target_px = round_step(t["target"], r.tick, up=sign < 0)  # toward the entry: it fills wherever the plan's would
         placed, last_error = False, None
         for attempt in range(3):
@@ -800,15 +861,26 @@ class LiveTrader:
                                             filled_qty=target_state.filled_qty, avg_price=target_state.avg_price)
                     if target_state.filled_qty > (target["filled_qty"] or 0) and stop is not None:
                         self._shrink_stop(env, ex, t, stop, target["qty"] - target_state.filled_qty)
+                    self._target_moved(env, ex, t, target, target_state)
                 if stop is not None and (stop_state is None or stop_state.status in ("canceled", "expired", "rejected")):
                     self.store.update_order(stop["id"], status=stop_state.status if stop_state else "unknown")
                     self._replace_stop(env, ex, t, stop, target_state)
                 if target is not None and target_state is not None and target_state.status in ("canceled", "expired",
                                                                                                 "rejected"):
-                    self._replace_target(env, ex, t, target)
+                    if target_state.status == "canceled":  # not by the trader: it marks its own cancels first
+                        self._target_cancelled(env, t, target, [*orders.values(), *algos.values()])
+                    else:
+                        self._replace_target(env, ex, t, target)
             t = self.store.trade(t["id"])
         t = self.store.trade(t["id"])
         if t["status"] in ACTIVE and (t["remaining"] or 0) > 0:
+            if now - self._no_position.get(t["id"], -NO_POSITION_WAIT_MS) < NO_POSITION_WAIT_MS:
+                return  # Binance had no position to close a moment ago: the reconciliation looks at it first
+            user = self.store.context(t).get("user_tp")
+            if user is not None and user.get("price") is None:  # the user's own take-profit may come a moment later
+                theirs = self._their_target(t, [*orders.values(), *algos.values()])
+                if theirs is not None:
+                    self._keep_user_target(env, t, theirs.price, theirs.client_id, None)
             self._watch_target(env, ex, t)
             hours = self.settings.live.max_hold_hours  # 72 = the demo's limit; None = no limit
             if hours and now - t["entry_time"] >= hours * 3_600_000:
@@ -899,6 +971,49 @@ class LiveTrader:
                                                         "Binance; it was placed again.")
             self._place_stop_for(env, ex, t, stop["leg"], left)
 
+    def _target_moved(self, env: str, ex: Any, t: sqlite3.Row, target: sqlite3.Row, st: OrderState) -> None:
+        """The user moved the take-profit on Binance (the same order at a new price): the agent keeps the user's price
+        (the user's choice, 2026-12-03)."""
+        if st.price is None or target["price"] is None or st.status not in ("new", "partially_filled"):
+            return
+        if abs(st.price - target["price"]) <= ex.rules(self._symbol_id(ex, t["symbol"])).tick / 2:
+            return
+        self.store.update_order(target["id"], price=st.price)
+        self._keep_user_target(env, t, st.price, target["client_id"],
+                               f"you moved the take-profit on Binance from {_price(target['price'])} to {_price(st.price)}")
+
+    def _target_cancelled(self, env: str, t: sqlite3.Row, target: sqlite3.Row, open_orders: list[OrderState]) -> None:
+        """The take-profit was cancelled on Binance, not by the agent: the user removed it or put their own instead.
+        The agent keeps the user's choice and does not put its own back (2026-12-02 19:27 it did, within a second)."""
+        self.store.update_order(target["id"], error="cancelled on Binance, not by the agent: not put back")
+        theirs = self._their_target(t, open_orders)
+        if theirs is not None:
+            what = f"you replaced the take-profit on Binance: {_price(target['price'])} -> {_price(theirs.price)}"
+            self._keep_user_target(env, t, theirs.price, theirs.client_id, what)
+        else:
+            self._keep_user_target(env, t, None, None, f"the take-profit {_price(target['price'])} was cancelled on "
+                                                        "Binance (no other take-profit seen yet)")
+
+    @staticmethod
+    def _their_target(t: sqlite3.Row, open_orders: list[OrderState]) -> OrderState | None:
+        """The nearest order on the coin that is not the agent's, closes the trade's side and is on its profit side."""
+        sign = 1 if t["side"] == "long" else -1
+        entry = t["entry_fill"] or t["entry_ref"]
+        theirs = [o for o in open_orders if not o.client_id.startswith(PREFIX) and o.price and entry
+                  and o.side == ("sell" if sign > 0 else "buy") and sign * (o.price - entry) > 0]
+        return min(theirs, key=lambda o: sign * (o.price - entry)) if theirs else None
+
+    def _keep_user_target(self, env: str, t: sqlite3.Row, price: float | None, order: str | None,
+                          what: str | None) -> None:
+        """Record the user's take-profit (price None: none) in the trade's context; `what` goes to the phone."""
+        t = self.store.trade(t["id"])
+        ctx = self.store.context(t)
+        ctx["user_tp"] = {"at": self.now_ms(), "price": price, "order": order, "planned": t["target"]}
+        self.store.update_trade(t["id"], context_json=json.dumps(ctx, sort_keys=True))
+        if what:
+            self._tell(f"{env_name(env)} {t['symbol']} {t['timeframe']} {t['side']}: {what}. The agent keeps your "
+                       "choice and does not put its own take-profit back; its stop stays.")
+
     def _replace_target(self, env: str, ex: Any, t: sqlite3.Row, target: sqlite3.Row) -> None:
         left = target["qty"] - (target["filled_qty"] or 0.0)
         if left <= 0:
@@ -917,7 +1032,7 @@ class LiveTrader:
     def _place_stop_for(self, env: str, ex: Any, t: sqlite3.Row, leg: int, qty: float) -> None:
         symbol = self._symbol_id(ex, t["symbol"])
         sign = 1 if t["side"] == "long" else -1
-        stop_px = round_step(t["stop"], ex.rules(symbol).tick, up=sign > 0)
+        stop_px = round_step(current_stop(t), ex.rules(symbol).tick, up=sign > 0)
         cid = client_id(env, t["id"], "stop", self.store.next_n(t["id"]))
         oid = self.store.insert_order(env=env, live_trade_id=t["id"], role="stop", leg=leg, client_id=cid, kind="algo",
                                       symbol=symbol, side="sell" if sign > 0 else "buy", type="STOP_MARKET", qty=qty,
@@ -933,6 +1048,8 @@ class LiveTrader:
         """A trade without a working take-profit order (Binance refused it) is closed by the trader at the target."""
         if any(o["status"] in WORKING for o in self.store.orders(t["id"], "target")):
             return
+        if "user_tp" in self.store.context(t):
+            return  # the user's take-profit on Binance (or their choice of none) decides, not the agent's target
         price = self._safe(lambda: ex.price(self._symbol_id(ex, t["symbol"])))
         sign = 1 if t["side"] == "long" else -1
         if price is not None and sign * (price - t["target"]) >= 0:
@@ -960,6 +1077,11 @@ class LiveTrader:
             st = ex.place_order(symbol, side, "MARKET", qty, cid, reduce_only=True)
         except ExchangeError as exc:
             self.store.update_order(oid, status="rejected", error=describe(exc))
+            if isinstance(exc, Rejected) and exc.code == REDUCE_ONLY_REJECTED:  # Binance holds nothing to close
+                self._closed_outside(env, ex, symbol)
+                if self.store.trade(t["id"])["status"] not in ACTIVE:
+                    return
+                self._no_position[t["id"]] = self.now_ms()  # not again every few seconds (2026-12-03: 700 tries)
             self._problem(f"close:{env}:{t['id']}", f"{env_name(env)} {t['symbol']}: closing at market failed "
                                                     f"({describe(exc)}). Check the position on Binance now.")
             return
@@ -1004,6 +1126,20 @@ class LiveTrader:
                     if new > 0:
                         self.store.update_trade(t["id"], remaining=(t["remaining"] or 0.0) + new, **self._entry_totals(t))
                 t = self.store.trade(t["id"])
+        self._settle_orders(env, ex, t)
+        t = self.store.trade(t["id"])
+        if t["status"] == "closed":
+            return
+        if not t["qty"]:
+            self.store.update_trade(t["id"], status="not_filled", reason=f"{reason} before the entry filled")
+        elif (t["remaining"] or 0) > 0:
+            self._close_qty(env, ex, t, t["remaining"], reason, why)
+        else:
+            self._finish(env, ex, t)
+
+    def _settle_orders(self, env: str, ex: Any, t: sqlite3.Row) -> None:
+        """Cancel the trade's working stops and take-profits, counting first what they did on Binance in the meantime
+        (a stop that triggered, a take-profit that filled)."""
         for o in self.store.orders(t["id"]):
             if o["status"] in WORKING and o["role"] in ("stop", "target"):
                 final = self._cancel(ex, o)
@@ -1014,15 +1150,69 @@ class LiveTrader:
                 elif o["kind"] == "order" and final.filled_qty > 0:
                     self._leg_closed(env, ex, t, self._target_fills(ex, o, final, final.filled_qty), "target")
                 t = self.store.trade(t["id"])
-        t = self.store.trade(t["id"])
-        if t["status"] == "closed":
-            return
-        if not t["qty"]:
-            self.store.update_trade(t["id"], status="not_filled", reason=f"{reason} before the entry filled")
-        elif (t["remaining"] or 0) > 0:
-            self._close_qty(env, ex, t, t["remaining"], reason, why)
-        else:
-            self._finish(env, ex, t)
+
+    def _closed_outside(self, env: str, ex: Any, symbol: str) -> bool:
+        """Binance holds nothing on `symbol` while the records still have open trades on it: the position was closed
+        on Binance, not by the agent (the user in the app, a liquidation). The trades' own stops and take-profits are
+        settled first, so their fills are never taken for someone else's; then the newest fills of other orders on
+        the closing side close the trades in the records, oldest trade first, with Binance's prices and fees.
+        Returns True when the records changed. 2026-12-03: the user closed the ETH short in the app and the
+        trader tried to close it again every few seconds for 40 minutes."""
+        def open_trades() -> list[sqlite3.Row]:
+            return [t for t in self.store.trades(env) if self._symbol_id(ex, t["symbol"]) == symbol
+                    and (t["remaining"] or 0) > 0]
+
+        trades = open_trades()
+        step = ex.rules(symbol).step
+        if not trades or len({t["side"] for t in trades}) != 1 or any(
+                o["status"] in WORKING for t in trades for o in self.store.orders(t["id"], "entry")):
+            return False  # nothing open, both sides (never in one-way mode), or an entry still filling
+        held = self._safe(ex.positions)
+        if held is None or any(p.symbol == symbol and abs(p.amount) > step / 2 for p in held):
+            return False  # still held, in part: the reconciliation reports the difference
+        for t in trades:
+            self._settle_orders(env, ex, t)
+        trades = open_trades()
+        if not trades:
+            return True  # the agent's own stop or take-profit had closed it
+        ours = {str(x) for o in self.conn.execute("SELECT exchange_id, actual_order_id FROM live_orders WHERE symbol = ?",
+                                                    (symbol,)) for x in o if x}
+        exit_side = "sell" if trades[0]["side"] == "long" else "buy"
+        fills = self._safe(lambda: ex.trades_since(symbol, min(t["entry_time"] for t in trades), self.now_ms() + 60_000))
+        outside = sorted((f for f in fills or [] if f.side == exit_side and f.order_id not in ours), key=lambda f: f.time)
+        need = sum(t["remaining"] for t in trades)
+        taken: list[Fill] = []
+        for f in reversed(outside):  # the newest fills: they made the position flat
+            if sum(x.qty for x in taken) >= need - step / 2:
+                break
+            taken.insert(0, f)
+        if sum(f.qty for f in taken) < need - step / 2:
+            log.warning("live %s: %s is flat on Binance but only %g of %g was closed by other orders", env, symbol,
+                        sum(f.qty for f in taken), need)
+            return False
+        for t in trades:
+            want, parts = t["remaining"], []
+            while want > step / 2 and taken:
+                f = taken[0]
+                part = min(f.qty, want)
+                parts.append(replace(f, qty=part, fee=f.fee * part / f.qty))
+                want = round(want - part, 12)
+                if part >= f.qty - 1e-12:
+                    taken.pop(0)
+                else:
+                    taken[0] = replace(f, qty=f.qty - part, fee=f.fee * (f.qty - part) / f.qty)
+            qty = sum(p.qty for p in parts)
+            avg = sum(p.price * p.qty for p in parts) / qty
+            self.store.insert_order(env=env, live_trade_id=t["id"], role="exit",
+                                    client_id=f"{t['id']}-outside-{parts[-1].order_id}", exchange_id=parts[-1].order_id,
+                                    kind="order", symbol=symbol, side=exit_side, type="MARKET", qty=qty, reduce_only=0,
+                                    status="filled", filled_qty=qty, avg_price=avg, fee_usd=self._fees_usd(ex, parts),
+                                    error="closed on Binance, not by the agent")
+            self._event("WARNING", f"{env_name(env)} {t['symbol']}: the position was closed on Binance, not by the "
+                                   f"agent ({qty:g} at {_price(avg)}); the records follow Binance's fills.")
+            self._no_position.pop(t["id"], None)
+            self._leg_closed(env, ex, t, qty, "manual", max(p.time for p in parts))
+        return True
 
     def _finish(self, env: str, ex: Any, t: sqlite3.Row) -> None:
         """The trade is flat: net PnL from Binance's fills and fees, the funding it paid, R and the balance."""
@@ -1047,9 +1237,12 @@ class LiveTrader:
                                 balance_after=account.wallet if account else None)
         if account is not None:
             self.store.save_state(env, wallet=account.wallet, equity=account.equity, available=account.available)
-        self._tell(f"{env_name(env)} closed {t['symbol']} {t['timeframe']} {t['side']}: {t['exit_reason'] or 'closed'}, "
-                   f"{pnl / risk if risk else 0:+.2f}R, {pnl:+.2f} USDT (fees {fees:.2f}, funding {funding:+.2f})."
-                   + (f" Balance {account.wallet:.2f} USDT" if account else ""))
+        totals = self.conn.execute("SELECT count(*), coalesce(sum(pnl_usd > 0), 0), coalesce(sum(pnl_usd), 0)"
+                                   " FROM live_trades WHERE env = ? AND status = 'closed'", (env,)).fetchone()
+        self._tell(messages.closed(env_name(env), self.store.trade(t["id"]), balance=account.wallet if account else None,
+                                   totals=(totals[0], totals[1], totals[2]),
+                                   who="Live" if env == "live" else "Binance Demo"),
+                   tags=messages.result_tags("moneybag" if env == "live" else "test_tube", pnl))
 
     def _funding(self, ex: Any, t: sqlite3.Row, exit_time: int) -> float:
         """Funding the trade paid (positive) or received: Binance's funding income on the coin while it was open,
@@ -1096,20 +1289,33 @@ class LiveTrader:
         if any((t["qty"] or 0) > 0 for t in active):
             self._manage_open(env, ex, now)  # closings first, so the comparison sees the newest state
             active = self.store.trades(env)
-        expected: dict[str, float] = defaultdict(float)
         coins: dict[str, str] = {}
         for coin in self.settings.live_account.symbols or list(self.settings.exchange.symbols):
             coins[self._symbol_id(ex, coin)] = coin
-        for t in active:
-            sym = self._symbol_id(ex, t["symbol"])
-            coins[sym] = t["symbol"]
-            expected[sym] += (1 if t["side"] == "long" else -1) * (t["remaining"] or 0.0)
+
+        def expect(trades: list[sqlite3.Row]) -> dict[str, float]:
+            out: dict[str, float] = defaultdict(float)
+            for t in trades:
+                sym = self._symbol_id(ex, t["symbol"])
+                coins[sym] = t["symbol"]
+                out[sym] += (1 if t["side"] == "long" else -1) * (t["remaining"] or 0.0)
+            return out
+
+        expected = expect(active)
         entering = {self._symbol_id(ex, t["symbol"]) for t in active if t["status"] == "entering"}
         check = self.store.state(env)["status"].get("check_running")
         if check and now - check.get("at", 0) < 10 * 60_000:  # tradeagent live check trades this coin right now
             entering.add(self._symbol_id(ex, check["coin"]))
         held = ex.positions()
         actual = {p.symbol: p.amount for p in held}
+        before_suspect = self.store.state(env)["status"].get("suspect") or {}
+        flat = [sym for sym, want in expected.items() if sym not in entering and coins.get(sym) in before_suspect
+                and abs(want) > ex.rules(sym).step / 2 and abs(actual.get(sym, 0.0)) <= ex.rules(sym).step / 2]
+        if flat and any([self._closed_outside(env, ex, sym) for sym in flat]):  # seen twice: closed on Binance
+            active = self.store.trades(env)
+            expected = expect(active)
+            held = ex.positions()
+            actual = {p.symbol: p.amount for p in held}
         account = self._safe(ex.account)
         if account is not None:
             self._roll_day(env, account, now)  # the wallet and equity for the dashboard and the daily loss stop
@@ -1157,7 +1363,7 @@ class LiveTrader:
                                            "suspect": found, "reconciled_at": now, "positions": positions})
         self._orphans(env, ex, coins)
         for t in active:
-            self._ensure_stop(env, ex, t)
+            self._ensure_stop(env, ex, t, actual.get(self._symbol_id(ex, t["symbol"]), 0.0))
 
     def _orphans(self, env: str, ex: Any, coins: dict[str, str]) -> None:
         """Cancel orders with our prefix that belong to no working order of ours (left over from a crash)."""
@@ -1173,10 +1379,13 @@ class LiveTrader:
                     self._safe(lambda: ex.cancel_algo(o.client_id))
                     self._event("WARNING", f"{env_name(env)}: cancelled an orphan stop {o.client_id} on {sym}")
 
-    def _ensure_stop(self, env: str, ex: Any, t: sqlite3.Row) -> None:
-        """Every open quantity must be covered by a working stop; what is not gets one now."""
+    def _ensure_stop(self, env: str, ex: Any, t: sqlite3.Row, held: float) -> None:
+        """Every open quantity must be covered by a working stop; what is not gets one now. Not while Binance holds
+        nothing on the trade's side (`held`, signed): there is nothing to protect, and the reconciliation reports it."""
         t = self.store.trade(t["id"])
         if t["status"] not in ACTIVE or (t["remaining"] or 0) <= 0:
+            return
+        if (1 if t["side"] == "long" else -1) * held <= ex.rules(self._symbol_id(ex, t["symbol"])).step / 2:
             return
         covered = sum(o["qty"] for o in self.store.orders(t["id"], "stop") if o["status"] in WORKING)
         missing = round(t["remaining"] - covered, 12)
@@ -1185,6 +1394,170 @@ class LiveTrader:
             self._problem(f"unprotected:{env}:{t['id']}", f"{env_name(env)} {t['symbol']}: {missing:g} had no stop on "
                                                           "Binance; placing it now.")
             self._place_stop_for(env, ex, t, max(legs, default=0) + 1, missing)
+
+    # ---- the user's requests from the dashboard ---------------------------------------------------
+    def _commands(self, env: str, ex: Any, now: int) -> None:
+        """Close one trade, or move its stop-loss or take-profit, as the user asked on the dashboard's Live page
+        (2026-12-03). Each request is done once; its result, or why not, goes back to the dashboard."""
+        for c in self.store.pending_commands(env):
+            if now - c["created_at"] > COMMAND_MAX_AGE_MS:
+                self.store.finish_command(c["id"], "failed", "not done: the agent did not see it in time; ask again")
+                continue
+            t = self.store.trade(c["live_trade_id"])
+            if t is None or t["env"] != env or t["status"] not in ACTIVE:
+                status, result = "failed", "the trade is no longer open"
+            else:
+                act = {"close": self._user_close, "stop": self._user_stop, "target": self._user_target}[c["action"]]
+                try:
+                    status, result = act(env, ex, t, c["price"])
+                except ExchangeError as exc:  # not tried again by itself: the user sees it and asks again
+                    status, result = "failed", f"Binance: {describe(exc)}"
+            self.store.finish_command(c["id"], status, result)
+            if status == "failed":
+                self._event("WARNING", f"{env_name(env)}: the user's request ({c['action']} trade {c['live_trade_id']}) "
+                                       f"was not done: {result}")
+
+    def _user_close(self, env: str, ex: Any, t: sqlite3.Row, price: float | None) -> tuple[str, str]:
+        """Close the trade at market (a working entry is cancelled first); the phone gets the usual closed message."""
+        self._exit_trade(env, ex, t, "dashboard", "you closed it from the dashboard")
+        t = self.store.trade(t["id"])
+        if t["status"] == "not_filled":
+            self.store.update_trade(t["id"], reason="cancelled by you from the dashboard before the entry filled")
+            return "done", "the entry order was cancelled before it filled"
+        if t["status"] in ACTIVE:
+            return "failed", "Binance did not close it; check the position on Binance"
+        return "done", f"closed at {_price(t['exit_fill'])}: {t['pnl_usd'] or 0:+.2f} USDT"
+
+    def _user_stop(self, env: str, ex: Any, t: sqlite3.Row, price: float | None) -> tuple[str, str]:
+        """The user's stop-loss: a new stop at their price for every leg first, then the old ones are cancelled, so the
+        position is never without a stop. The agent keeps the user's price from then on (user_sl), also for a stop it
+        has to place again."""
+        symbol = self._symbol_id(ex, t["symbol"])
+        sign = 1 if t["side"] == "long" else -1
+        side = "sell" if sign > 0 else "buy"
+        olds = [o for o in self.store.orders(t["id"], "stop") if o["status"] in WORKING]
+        if not olds or not (t["remaining"] or 0) > 0:
+            return "failed", "the trade has no stop-loss on Binance yet (its entry has not filled)"
+        px = round_step(price, ex.rules(symbol).tick, up=sign > 0)
+        now_px = ex.price(symbol)
+        if not now_px:
+            return "failed", "Binance did not give the price now; try again"
+        if sign * (now_px - px) <= 0:
+            return "failed", (f"the stop-loss must be {'below' if sign > 0 else 'above'} the price now "
+                              f"({_price(now_px)}), or it would close the trade at once")
+        was = current_stop(t)
+        new: dict[int, sqlite3.Row] = {}  # old stop's id -> its replacement
+        for o in olds:
+            cid = client_id(env, t["id"], "stop", self.store.next_n(t["id"]))
+            oid = self.store.insert_order(env=env, live_trade_id=t["id"], role="stop", leg=o["leg"], client_id=cid,
+                                          kind="algo", symbol=symbol, side=side, type="STOP_MARKET", qty=o["qty"],
+                                          trigger_price=px, reduce_only=1, status="sending")
+            try:
+                st = ex.place_stop(symbol, side, o["qty"], px, cid)
+            except ExchangeError as exc:
+                found = self._safe(lambda: ex.get_algo(cid)) if isinstance(exc, Unreachable) else None
+                if found is None:
+                    self.store.update_order(oid, status="rejected", error=describe(exc))
+                    for placed in new.values():  # the new ones placed so far go again; the old stops stay
+                        self._cancel(ex, placed)
+                    why = ("the price is already beyond it" if isinstance(exc, Rejected) and exc.code == IMMEDIATE_TRIGGER
+                           else describe(exc))
+                    return "failed", f"Binance did not take the new stop-loss ({why}); the old one {_price(was)} stays"
+                st = found
+            self.store.update_order(oid, exchange_id=st.exchange_id, status=st.status)
+            new[o["id"]] = self.store.order_by_client(cid)
+        ctx = self.store.context(self.store.trade(t["id"]))
+        ctx["user_sl"] = {"at": self.now_ms(), "price": px, "planned": t["stop"]}
+        self.store.update_trade(t["id"], context_json=json.dumps(ctx, sort_keys=True))
+        for o in olds:
+            final = self._cancel(ex, o)
+            if final is not None and final.status == "triggered":  # the old stop fired meanwhile: its leg is closed
+                target = next((x for x in self.store.orders(t["id"], "target")
+                               if x["leg"] == o["leg"] and x["status"] in WORKING), None)
+                self._cancel(ex, new[o["id"]])
+                self._stop_hit(env, ex, self.store.trade(t["id"]), o, final, target, None)
+        t = self.store.trade(t["id"])
+        if t["status"] not in ACTIVE:
+            return "failed", "the old stop-loss triggered before it could be moved"
+        entry = t["entry_fill"] or t["entry_ref"]
+        risk = max(0.0, sign * (entry - px)) * (t["remaining"] or 0)
+        self._tell(f"{env_name(env)} {t['symbol']} {t['timeframe']} {t['side']}: you moved the stop-loss from "
+                   f"{_price(was)} to {_price(px)} in the dashboard; the agent keeps it. "
+                   + (f"Risk now {risk:.2f} USDT (planned {t['risk_usd'] or 0:.2f})." if risk
+                      else "It is at or beyond the entry now."))
+        return "done", f"stop-loss {_price(was)} -> {_price(px)}"
+
+    def _user_target(self, env: str, ex: Any, t: sqlite3.Row, price: float | None) -> tuple[str, str]:
+        """The user's take-profit: the working take-profits are cancelled (what they filled meanwhile is counted) and
+        new ones go at the user's price for what is left of each leg; a take-profit the user had put in the Binance app
+        is replaced too. The agent keeps the user's price from then on (user_tp)."""
+        symbol = self._symbol_id(ex, t["symbol"])
+        r = ex.rules(symbol)
+        sign = 1 if t["side"] == "long" else -1
+        side = "sell" if sign > 0 else "buy"
+        stops = [o for o in self.store.orders(t["id"], "stop") if o["status"] in WORKING]
+        if not stops or not (t["remaining"] or 0) > 0:
+            return "failed", "the trade has no position on Binance yet (its entry has not filled)"
+        px = round_step(price, r.tick, up=sign < 0)
+        now_px = ex.price(symbol)
+        if not now_px:
+            return "failed", "Binance did not give the price now; try again"
+        if sign * (px - now_px) <= 0:
+            return "failed", (f"the take-profit must be {'above' if sign > 0 else 'below'} the price now "
+                              f"({_price(now_px)}); to take the profit now, close the trade")
+        user = self.store.context(t).get("user_tp")
+        was = _price(user["price"]) if user and user.get("price") else ("none" if user else _price(t["target"]))
+        theirs = (user or {}).get("order")
+        if theirs and not theirs.startswith(PREFIX):  # the user's own from the Binance app: this one replaces it
+            if self._safe(lambda: ex.cancel_order(symbol, theirs)) is None:
+                self._safe(lambda: ex.cancel_algo(theirs))
+        olds = [o for o in self.store.orders(t["id"], "target") if o["status"] in WORKING]
+        left: dict[int, float] = {}  # leg -> what its new take-profit covers
+        for o in olds:
+            final = self._cancel(ex, o)
+            filled = final.filled_qty if final is not None else (o["filled_qty"] or 0.0)
+            if final is not None and final.filled_qty > 0:
+                self._leg_closed(env, ex, t, self._target_fills(ex, o, final, final.filled_qty), "target")
+            left[o["leg"]] = round(o["qty"] - filled, 12)
+        if not olds:  # none working (the user removed it, or Binance refused it): one for each leg's stop
+            left = {s["leg"]: s["qty"] for s in stops}
+        t = self.store.trade(t["id"])
+        if t["status"] not in ACTIVE:
+            return "failed", "the take-profit filled before it could be moved"
+        placed, problem = None, None
+        for leg, qty in sorted(left.items()):
+            if qty <= r.step / 2:
+                continue
+            stop = next((s for s in stops if s["leg"] == leg), None)
+            if stop is not None and qty < stop["qty"] - r.step / 2:  # part of the leg went at the old take-profit
+                self._shrink_stop(env, ex, t, stop, qty)
+            cid = client_id(env, t["id"], "target", self.store.next_n(t["id"]))
+            oid = self.store.insert_order(env=env, live_trade_id=t["id"], role="target", leg=leg, client_id=cid,
+                                          kind="order", symbol=symbol, side=side, type="LIMIT", qty=qty, price=px,
+                                          reduce_only=1, status="sending")
+            try:
+                st = ex.place_order(symbol, side, "LIMIT", qty, cid, price=px, reduce_only=True)
+            except ExchangeError as exc:
+                found = self._safe(lambda: ex.get_order(symbol, cid)) if isinstance(exc, Unreachable) else None
+                if found is None:
+                    self.store.update_order(oid, status="rejected", error=describe(exc))
+                    problem = describe(exc)
+                    old = next((o for o in olds if o["leg"] == leg), None)
+                    if old is not None:  # the old take-profit goes back for this leg
+                        self._replace_target(env, ex, t, self.store.order_by_client(old["client_id"]))
+                    continue
+                st = found
+            self.store.update_order(oid, exchange_id=st.exchange_id, status=st.status, filled_qty=st.filled_qty,
+                                    avg_price=st.avg_price)
+            placed = cid
+        if problem:
+            return "failed", f"Binance did not take the new take-profit ({problem}); the old one {was} stays"
+        ctx = self.store.context(self.store.trade(t["id"]))
+        ctx["user_tp"] = {"at": self.now_ms(), "price": px, "order": placed, "planned": t["target"], "by": "dashboard"}
+        self.store.update_trade(t["id"], context_json=json.dumps(ctx, sort_keys=True))
+        self._tell(f"{env_name(env)} {t['symbol']} {t['timeframe']} {t['side']}: you moved the take-profit from {was} to "
+                   f"{_price(px)} in the dashboard; the agent keeps it.")
+        return "done", f"take-profit {was} -> {_price(px)}"
 
     # ---- kill switch -----------------------------------------------------------------------------
     def _kill_switch(self, env: str, ex: Any, now: int) -> None:
@@ -1199,14 +1572,18 @@ class LiveTrader:
         if not status.get("kill_handled") and requested < (mode_since(self.conn) or 0):
             self.store.save_state(env, status={"kill_handled": requested})  # from before live trading started
             return
-        closed = 0
+        closed, left = 0, []
         for t in self.store.trades(env):
             self._exit_trade(env, ex, t, "kill switch", "close all pressed in the dashboard")
-            closed += 1
+            if self.store.trade(t["id"])["status"] in ACTIVE:  # 2026-12-03 it said "1 closed" for a close that failed
+                left.append(t["symbol"])
+            else:
+                closed += 1
         coins = {self._symbol_id(ex, c): c for c in self.settings.exchange.symbols}
         self._orphans(env, ex, coins)
         self.store.save_state(env, status={"kill_handled": requested})
-        self._tell(f"{env_name(env)} kill switch: {closed} trade(s) closed at market and their orders cancelled.")
+        self._tell(f"{env_name(env)} kill switch: {closed} trade(s) closed and their orders cancelled."
+                   + (f" NOT closed: {', '.join(left)}; check Binance." if left else ""))
 
     # ---- the check against the shadow book --------------------------------------------------------
     def _shadow_check(self, now: int) -> None:
@@ -1295,11 +1672,41 @@ class LiveTrader:
         if self.alerter and self.alerter.is_open(key):
             self.alerter.solved(key, text)
 
-    def _tell(self, text: str) -> None:
-        """A trade message. Real-money messages always go out; Binance Demo's follow alerts.trades."""
+    def _tell(self, text: str, card: dict[str, Any] | None = None, tags: str | None = None, phone: bool = True) -> None:
+        """A trade message: always to the log; to the phone (`phone`) for real money, and for Binance Demo with
+        alerts.trades, with the signal card of `card` (alerts.signal_card). While a 5m close's entries are placed, the
+        phone messages wait for the last order (_flush)."""
         log.info("%s", text.replace("\n", " | "))
-        if self.alerter and (text.startswith(NAMES["live"]) or self.settings.alerts.trades):
-            self.alerter.notice(text, tags="moneybag" if text.startswith(NAMES["live"]) else "test_tube")
+        if not phone or not self.alerter or not (text.startswith(NAMES["live"]) or self.settings.alerts.trades):
+            return
+        if self._outbox is not None:
+            self._outbox.append((text, card, tags))
+        else:
+            self._send(text, card, tags)
+
+    def _flush(self) -> None:
+        box, self._outbox = self._outbox, None
+        for text, card, tags in box or []:
+            self._send(text, card, tags)
+
+    def _send(self, text: str, card: dict[str, Any] | None, tags: str | None) -> None:
+        if card and self.settings.alerts.signal_card:
+            extra = self._card_text(card)
+            if extra:
+                text = f"{text}\n\n{extra}"
+        self.alerter.notice(text, tags=tags or ("moneybag" if text.startswith(NAMES["live"]) else "test_tube"))
+
+    def _card_text(self, card: dict[str, Any]) -> str | None:
+        """The signal card as phone text (setups/card.py), like the demo's messages; None when it cannot be made."""
+        try:
+            from tradeagent.setups.card import Cards, card_text
+
+            if self._cards is None:
+                self._cards = Cards(self.settings)
+            return card_text(self._cards.card(self.conn, **card))
+        except Exception as exc:  # a convenience: the message goes out without it
+            log.warning("live: signal card not made: %s", describe(exc))
+            return None
 
     def _event(self, level: str, text: str) -> None:
         try:

@@ -791,6 +791,15 @@ class Store:
             set_live_approval(self.conn, row["id"], row["params_hash"], "dashboard")
             self.invalidate()
 
+    def live_command(self, env: str, trade_id: int, action: str, price: float | None = None) -> int:
+        """The user's request for one open live trade (close, stop or target): the dashboard only writes it, the live
+        trader does it on Binance within a second or two. Raises ValueError when the trade is no longer open."""
+        from tradeagent.live.store import request_command
+
+        command = request_command(self.conn, env, trade_id, action, price)
+        self.invalidate()
+        return command
+
     def live_checklist(self, probe: dict[str, Any] | None) -> list[dict[str, Any]]:
         from tradeagent.live.report import switch_checklist
 

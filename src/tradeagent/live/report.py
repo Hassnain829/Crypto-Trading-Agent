@@ -11,7 +11,8 @@ from typing import Any
 from tradeagent.journal.db import now_ms
 from tradeagent.live import ENVS
 from tradeagent.live.check import last_check, last_passed
-from tradeagent.live.store import ACTIVE, LiveStore, get_gate_approval, get_live_approval, get_mode, mode_since
+from tradeagent.live.store import (ACTIVE, LiveStore, current_stop, get_gate_approval, get_live_approval, get_mode,
+                                   mode_since, recent_commands)
 
 DAY = 86_400_000
 
@@ -52,6 +53,7 @@ def env_report(conn: sqlite3.Connection, env: str, closed_limit: int = 50) -> di
                     "not_filled": sum(1 for t in closed if t["status"] == "not_filled"),
                     "mismatches": sum(1 for t in closed + active if (t.get("shadow_check") or "").startswith("MISMATCH"))},
         "last_check": last_check(conn, env) if env == "demo" else None,
+        "commands": recent_commands(conn, env, now_ms() - 3_600_000),  # the user's requests of the last hour
     }
 
 
@@ -117,28 +119,55 @@ def probe_live(settings: Any) -> dict[str, Any]:
             "equity": account.equity, "foreign": foreign, "hedge_ok": hedge_ok, "hedge_detail": hedge_detail}
 
 
-def status_lines(conn: sqlite3.Connection, prices: dict[str, float] | None = None) -> list[str]:
-    """Live positions for the phone's 'status' answer (empty when nothing is live)."""
+def status_lines(conn: sqlite3.Connection, prices: dict[str, float] | None = None, now: int | None = None) -> list[str]:
+    """Live positions for the phone's 'status' answer, in the demo's layout (empty when nothing is live). Without a
+    price from the caller, the mark price of the last reconciliation (about a minute old) is used."""
     lines = []
+    now = now if now is not None else now_ms()
     for env in ENVS:
         r = env_report(conn, env, closed_limit=0)
         if not r["active"] and get_mode(conn) != env:
             continue
         name = "LIVE" if env == "live" else "BINANCE DEMO"
-        wallet = r["state"]["wallet"]
-        lines.append(f"\n{name}: {len(r['active'])} open" + (f", wallet {wallet:.2f} USDT" if wallet is not None else ""))
+        state = r["state"]
+        held = (state["status"] or {}).get("positions") or {}
+        n = len(r["active"])
+        head = f"\n{name}: {n} open position{'s' if n != 1 else ''}" if n else f"\n{name}: no open positions"
+        if state["wallet"] is not None:
+            head += f", wallet {state['wallet']:.2f} USDT"
+            if n and state["equity"] is not None:
+                head += f", equity {state['equity']:.2f} USDT"
+        lines.append(head)
         for t in r["active"]:
-            price = (prices or {}).get(t["symbol"])
-            pnl = ""
-            if price is not None and t["entry_fill"]:
+            position = held.get(t["symbol"]) or {}
+            price = (prices or {}).get(t["symbol"]) or position.get("mark")
+            hours = (now - t["entry_time"]) / 3_600_000
+            text = (f"\n{t['symbol']} {t['timeframe']} {t['side']} ({hours:.0f}h open)\n"
+                    f"Entry {t['entry_fill'] or 0:.6g}  {stop_text(t)}  "
+                    f"{target_text(t)}")
+            if price is not None and t["entry_fill"] and t["risk_usd"]:
                 sign = 1 if t["side"] == "long" else -1
                 open_pnl = sign * (price - t["entry_fill"]) * (t["remaining"] or 0)
-                pnl = f"\nNow {price:.6g}: {open_pnl:+.2f} USDT ({open_pnl / t['risk_usd']:+.2f}R)" if t["risk_usd"] else ""
-            lines.append(f"{t['symbol']} {t['timeframe']} {t['side']} {t['remaining'] or 0:g}: entry {t['entry_fill'] or 0:.6g}, "
-                         f"SL {t['stop']:.6g} {'✓' if t['stop_on_binance'] else '✗'}, TP {t['target']:.6g} "
-                         f"{'✓' if t['target_on_binance'] else '✗'}{pnl}")
+                text += f"\nNow {price:.6g}: {open_pnl:+.2f} USDT ({open_pnl / t['risk_usd']:+.2f}R)"
+            if position.get("liquidation"):
+                text += f"\nLiquidation {position['liquidation']:.6g}"
+            lines.append(text)
     return lines
 
 
 def trade_context(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     return json.loads(row["context_json"] or "{}")
+
+
+def stop_text(t: dict[str, Any]) -> str:
+    """The open trade's stop-loss (✓ = working on Binance): the plan's, or the user's from the dashboard."""
+    mine = " (yours)" if trade_context(t).get("user_sl") else ""
+    return f"SL {current_stop(t):.6g} {'✓' if t['stop_on_binance'] else '✗'}{mine}"
+
+
+def target_text(t: dict[str, Any]) -> str:
+    """The open trade's take-profit: the agent's (✓ = working on Binance), or the user's own from Binance."""
+    user = trade_context(t).get("user_tp")
+    if user is None:
+        return f"TP {t['target']:.6g} {'✓' if t['target_on_binance'] else '✗'}"
+    return f"TP {user['price']:.6g} (yours)" if user.get("price") else "TP none (cancelled on Binance)"
